@@ -11,7 +11,6 @@
 | [docs/spec/00-overview.md](docs/spec/00-overview.md) | 概要、用語、状態、承認フロー、安全要件 |
 | [docs/spec/01-common.md](docs/spec/01-common.md) | 共通レイアウト、画面一覧、デザインシステム |
 | [docs/spec/screens/](docs/spec/screens/) | 画面ごとの仕様 |
-| [docs/spec/90-open-questions.md](docs/spec/90-open-questions.md) | 画面間の矛盾、技術上の懸念、未定義事項 |
 
 ## デザインの参照元
 
