@@ -1,4 +1,4 @@
-# background-coding-agent
+# guardrake
 
 バックグラウンドで動くコーディングエージェントを、人が見守り、承認するための管理画面(画面上の名称は「AGENT SANDBOX」)。
 
