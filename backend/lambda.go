@@ -1,0 +1,151 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/aws/aws-lambda-go/lambda"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
+	"github.com/aws/aws-sdk-go-v2/service/ssm"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/gollem-dev/gollem/llm/gemini"
+)
+
+const (
+	// The token of the workload identity, and the credential configuration
+	// that names it. Both stay on the host: the guest has a /tmp of its own.
+	tokenFile       = "/tmp/guardrake-oidc-token"
+	credentialsFile = "/tmp/guardrake-credentials.json"
+
+	// logLimit bounds the log of a task that is saved.
+	logLimit = 4 << 20
+)
+
+// env returns the variables named, all of which have to be set.
+func env(names ...string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, name := range names {
+		if out[name] = os.Getenv(name); out[name] == "" {
+			return nil, fmt.Errorf("%s is required", name)
+		}
+	}
+	return out, nil
+}
+
+// serve runs the function that GUARDRAKE_ROLE names. Both functions are one
+// image.
+func serve(ctx context.Context) error {
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		return err
+	}
+	switch role := os.Getenv("GUARDRAKE_ROLE"); role {
+	case "ingest":
+		i, err := newLambdaIngest(cfg)
+		if err != nil {
+			return err
+		}
+		lambda.Start(i.handle)
+	case "worker":
+		w, err := newLambdaWorker(cfg)
+		if err != nil {
+			return err
+		}
+		lambda.Start(w.handle)
+	default:
+		return fmt.Errorf("unknown GUARDRAKE_ROLE %q", role)
+	}
+	return nil
+}
+
+func newLambdaIngest(cfg aws.Config) (*ingest, error) {
+	v, err := env("TABLE_NAME", "QUEUE_URL", "ALLOWED_REPOS", "GITHUB_SECRET_PARAMETER", "SLACK_SECRET_PARAMETER")
+	if err != nil {
+		return nil, err
+	}
+	parameters := ssm.NewFromConfig(cfg)
+	names := map[string]string{secretGitHub: v["GITHUB_SECRET_PARAMETER"], secretSlack: v["SLACK_SECRET_PARAMETER"]}
+	var cache sync.Map
+	return &ingest{
+		store: &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]},
+		queue: &sqsQueue{client: sqs.NewFromConfig(cfg), url: v["QUEUE_URL"]},
+		repos: strings.Split(v["ALLOWED_REPOS"], ","),
+		secret: func(ctx context.Context, source string) (string, error) {
+			if s, ok := cache.Load(source); ok {
+				return s.(string), nil
+			}
+			out, err := parameters.GetParameter(ctx, &ssm.GetParameterInput{
+				Name: aws.String(names[source]), WithDecryption: aws.Bool(true),
+			})
+			if err != nil {
+				return "", err
+			}
+			value := aws.ToString(out.Parameter.Value)
+			cache.Store(source, value)
+			return value, nil
+		},
+		now: time.Now,
+	}, nil
+}
+
+func newLambdaWorker(cfg aws.Config) (*worker, error) {
+	v, err := env("TABLE_NAME", "BUCKET_NAME", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CREDENTIALS_CONFIG",
+		"GOOGLE_TOKEN_AUDIENCE", "MODEL_ID", "MODEL_LOCATION", "GUEST_IMAGE")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(credentialsFile, []byte(v["GOOGLE_CREDENTIALS_CONFIG"]), 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.Setenv("GOOGLE_APPLICATION_CREDENTIALS", credentialsFile); err != nil {
+		return nil, err
+	}
+	tokens := sts.NewFromConfig(cfg, func(o *sts.Options) {
+		// GetWebIdentityToken is not offered by the global endpoint.
+		o.Region = cfg.Region
+	})
+	return &worker{
+		store: &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]},
+		blobs: &s3Blobs{client: s3.NewFromConfig(cfg), bucket: v["BUCKET_NAME"]},
+		run: func(ctx context.Context, workspace, prompt string, timeout time.Duration) (taskResult, error) {
+			if err := writeToken(ctx, tokens, v["GOOGLE_TOKEN_AUDIENCE"]); err != nil {
+				return taskResult{}, fmt.Errorf("get the identity token: %w", err)
+			}
+			llm, err := gemini.New(ctx, v["GOOGLE_CLOUD_PROJECT"], v["MODEL_LOCATION"], gemini.WithModel(v["MODEL_ID"]))
+			if err != nil {
+				return taskResult{}, err
+			}
+			var patch bytes.Buffer
+			logs := &tailBuffer{limit: logLimit}
+			code, err := run(ctx, options{
+				workspace: workspace, image: v["GUEST_IMAGE"], timeout: timeout,
+				command: []string{"go", "test", "./..."}, task: prompt, llm: llm,
+			}, &patch, logs)
+			return taskResult{patch: patch.Bytes(), log: []byte(logs.String()), passed: err == nil && code == 0}, err
+		},
+	}, nil
+}
+
+// writeToken writes a JWT of the function's role, which Google Cloud exchanges
+// for an access token.
+func writeToken(ctx context.Context, client *sts.Client, audience string) error {
+	out, err := client.GetWebIdentityToken(ctx, &sts.GetWebIdentityTokenInput{
+		Audience:         []string{audience},
+		SigningAlgorithm: aws.String("RS256"),
+		// Longer than a task may run.
+		DurationSeconds: aws.Int32(3600),
+	})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(tokenFile, []byte(aws.ToString(out.WebIdentityToken)), 0o600)
+}
