@@ -85,6 +85,44 @@ func TestSandbox(t *testing.T) {
 			t.Errorf("/tmp: %+v", res)
 		}
 	})
+	// The agent edits the files on the host while the machine runs, and runs
+	// the tests right after.
+	t.Run("sees the host's edits", func(t *testing.T) {
+		writeFile(t, ws, "b.txt", "one\n")
+		var script string
+		w, err := newWorkspaceTools(ws, func(ctx context.Context) (CommandResult, error) {
+			return s.Run(ctx, "sh", "-c", script)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.close()
+		check := func(command, want string) {
+			t.Helper()
+			script = command
+			if err := w.runTests(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if w.last.Stdout != want {
+				t.Errorf("%s = %+v, want %q", command, w.last, want)
+			}
+		}
+		check("cat b.txt; ls new 2>/dev/null; true", "one\n")
+		// The same size as before.
+		if err := w.write("b.txt", "two\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.write("new/c.txt", "new\n"); err != nil {
+			t.Fatal(err)
+		}
+		check("cat b.txt new/c.txt", "two\nnew\n")
+		for _, name := range []string{"b.txt", "new/c.txt"} {
+			if err := w.remove(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check("cat b.txt new/c.txt 2>/dev/null; true", "")
+	})
 	t.Run("deadline", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()

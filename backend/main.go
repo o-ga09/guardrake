@@ -1,5 +1,5 @@
-// Command backend runs a command on a workspace in a sandbox and prints what it
-// wrote and the changes it made.
+// Command backend works on a workspace in a sandbox and prints the changes made
+// to it. With -task, an agent makes them; without, a command is run.
 package main
 
 import (
@@ -8,19 +8,26 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"time"
 
 	"github.com/goccy/go-linux/oci"
+	"github.com/gollem-dev/gollem"
+	"github.com/gollem-dev/gollem/llm/gemini"
 )
 
 func main() {
 	log.SetFlags(0)
 	workspace := flag.String("workspace", "", "exported tree to work on, without .git (required)")
 	image := flag.String("image", "golang:1.27-alpine", "guest image")
-	timeout := flag.Duration("timeout", 10*time.Minute, "limit of the command")
+	timeout := flag.Duration("timeout", 10*time.Minute, "limit of the command, or of the whole task")
 	jit := flag.Bool("jit", false, "compile the guest's hot code to native code")
+	task := flag.String("task", "", "request to the agent; the command is then what tests its changes")
+	project := flag.String("project", os.Getenv("GOOGLE_CLOUD_PROJECT"), "Google Cloud project of the model (required with -task)")
+	location := flag.String("location", "global", "Vertex AI location")
+	model := flag.String("model", "gemini-4-neon", "model ID")
 	flag.Parse()
 	if *workspace == "" {
 		log.Fatal("-workspace is required")
@@ -32,49 +39,102 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	code, err := run(ctx, *workspace, *image, *jit, *timeout, command, os.Stdout, os.Stderr)
+	var llm gollem.LLMClient
+	if *task != "" {
+		if *project == "" {
+			log.Fatal("-project or GOOGLE_CLOUD_PROJECT is required with -task")
+		}
+		// Application Default Credentials; they stay on the host.
+		client, err := gemini.New(ctx, *project, *location, gemini.WithModel(*model))
+		if err != nil {
+			log.Fatal(err)
+		}
+		llm = client
+	}
+	code, err := run(ctx, options{
+		workspace: *workspace, image: *image, jit: *jit, timeout: *timeout,
+		command: command, task: *task, llm: llm,
+	}, os.Stdout, os.Stderr)
 	if err != nil {
 		log.Fatal(err)
 	}
 	os.Exit(code)
 }
 
-// run writes the command's output to logs and the patch to patch, and returns
-// the command's exit code.
-func run(ctx context.Context, workspace, imageRef string, jit bool, timeout time.Duration, command []string, patch, logs io.Writer) (int, error) {
+type options struct {
+	workspace string
+	image     string
+	jit       bool
+	timeout   time.Duration
+	command   []string
+	// task is the request to the agent. Empty runs the command only.
+	task string
+	llm  gollem.LLMClient
+}
+
+// run writes what happens to logs and the patch to patch, and returns the exit
+// code: that of the command, or of the last test of the task.
+func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 	modCache, err := os.MkdirTemp("", "guardrake-mod-")
 	if err != nil {
 		return 0, err
 	}
 	defer os.RemoveAll(modCache)
-	if err := DownloadModules(ctx, workspace, modCache); err != nil {
+	if err := DownloadModules(ctx, o.workspace, modCache); err != nil {
 		return 0, err
 	}
-	image, err := oci.Pull(ctx, imageRef, oci.Options{})
+	image, err := oci.Pull(ctx, o.image, oci.Options{})
 	if err != nil {
-		return 0, fmt.Errorf("pull %s: %w", imageRef, err)
+		return 0, fmt.Errorf("pull %s: %w", o.image, err)
 	}
 	defer image.Close()
 
-	sandbox, err := StartSandbox(ctx, SandboxConfig{Image: image, Workspace: workspace, ModCache: modCache, JIT: jit})
+	sandbox, err := StartSandbox(ctx, SandboxConfig{Image: image, Workspace: o.workspace, ModCache: modCache, JIT: o.jit})
 	if err != nil {
 		return 0, err
 	}
 	defer sandbox.Close()
 
-	commandCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	res, err := sandbox.Run(commandCtx, command[0], command[1:]...)
-	fmt.Fprint(logs, res.Stdout, res.Stderr)
-	if err != nil {
-		return 0, fmt.Errorf("run %q after %s: %w", command, res.Duration.Round(time.Second), err)
+	command := func(ctx context.Context) (CommandResult, error) {
+		res, err := sandbox.Run(ctx, o.command[0], o.command[1:]...)
+		fmt.Fprint(logs, res.Stdout, res.Stderr)
+		if err != nil {
+			return res, fmt.Errorf("run %q after %s: %w", o.command, res.Duration.Round(time.Second), err)
+		}
+		fmt.Fprintf(logs, "exit %d in %s\n", res.ExitCode, res.Duration.Round(time.Millisecond))
+		return res, nil
 	}
-	fmt.Fprintf(logs, "exit %d in %s\n", res.ExitCode, res.Duration.Round(time.Millisecond))
+
+	limited, cancel := context.WithTimeout(ctx, o.timeout)
+	defer cancel()
+	var code int
+	if o.task == "" {
+		res, err := command(limited)
+		if err != nil {
+			return 0, err
+		}
+		code = res.ExitCode
+	} else {
+		out, err := Orchestrate(limited, o.llm, Task{
+			Prompt:    o.task,
+			Workspace: o.workspace,
+			Test:      command,
+			Logger:    slog.New(slog.NewTextHandler(logs, nil)),
+		})
+		if err != nil {
+			return 0, err
+		}
+		fmt.Fprintln(logs, out.Summary)
+		if !out.Passed {
+			fmt.Fprintf(logs, "task failed: the tests failed %d times\n", out.Failures)
+		}
+		code = out.Test.ExitCode
+	}
 
 	diff, err := sandbox.Diff(ctx)
 	if err != nil {
 		return 0, err
 	}
 	_, err = patch.Write(diff)
-	return res.ExitCode, err
+	return code, err
 }
