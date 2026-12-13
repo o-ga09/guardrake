@@ -45,6 +45,9 @@ type securitySettings struct {
 	ProtectBranches bool     `json:"protectBranches"`
 	AllowedPaths    []string `json:"allowedPaths"`
 	DeniedPaths     []string `json:"deniedPaths"`
+	// What Claude Code may reach of the web. Both are off until turned on.
+	WebSearch    bool     `json:"webSearch"`
+	FetchDomains []string `json:"fetchDomains"`
 }
 
 // An empty list of allowed paths allows every path.
@@ -52,12 +55,21 @@ func defaultSecuritySettings() securitySettings {
 	return securitySettings{
 		MaskLogs: true, RestrictPaths: true, ProtectBranches: true,
 		AllowedPaths: []string{}, DeniedPaths: []string{".github/**"},
+		FetchDomains: []string{},
 	}
 }
 
 func (s securitySettings) validate() error {
-	if s.AllowedPaths == nil || s.DeniedPaths == nil {
-		return errors.New("the lists of paths are required")
+	if s.AllowedPaths == nil || s.DeniedPaths == nil || s.FetchDomains == nil {
+		return errors.New("the lists of paths and domains are required")
+	}
+	if len(s.FetchDomains) > 20 {
+		return errors.New("too many domains")
+	}
+	for _, d := range s.FetchDomains {
+		if len(d) > 253 || !domainName.MatchString(d) {
+			return errors.New("not a domain name: " + d)
+		}
 	}
 	for _, list := range [][]string{s.AllowedPaths, s.DeniedPaths} {
 		if len(list) > 50 {
@@ -96,6 +108,9 @@ func (p preferences) validate() error {
 	}
 	return nil
 }
+
+// domainName is a name of the public DNS: no address, port or wildcard.
+var domainName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$`)
 
 // matchPath reports whether name matches pattern, in which ** stands for any
 // directories and * for part of one name.

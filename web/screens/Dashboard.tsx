@@ -122,7 +122,7 @@ function TaskDetail({ task }: { task: Task }) {
           {task.origin && ` ・ 起点: ${task.origin}`} ・ エージェント: {task.agent}
         </Text>
         <Text variant="sm" tone="muted">
-          サンドボックス: <Code>goccy/go-linux</Code>(隔離、ネットワーク遮断)
+          サンドボックス: <Code>goccy/go-linux</Code>(隔離、テスト中はネットワーク遮断)
         </Text>
         <Text variant="sm">
           <TextLink href={taskHref(task.id)}>チャットで開く</TextLink>
@@ -149,7 +149,7 @@ function TaskDetail({ task }: { task: Task }) {
               { label: "状態", value: sandboxLabels[task.status] },
               { label: "メモリ上限", value: `${task.sandbox.memoryLimitMiB} MiB` },
               { label: "実行時間", value: duration(task.durationSeconds) },
-              { label: "外部ネットワーク", value: "遮断" },
+              { label: "外部ネットワーク", value: "許可先のみ" },
             ]}
           />
         )}

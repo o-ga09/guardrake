@@ -187,7 +187,7 @@ func TestAPIListsAndCounts(t *testing.T) {
 
 func TestAPISavesSettings(t *testing.T) {
 	a, _, _, _ := newAPI()
-	good := `{"maskLogs":true,"restrictPaths":true,"protectBranches":true,"allowedPaths":["a/**"],"deniedPaths":[]}`
+	good := `{"maskLogs":true,"restrictPaths":true,"protectBranches":true,"allowedPaths":["a/**"],"deniedPaths":[],"fetchDomains":[]}`
 	if res := call(t, a, apiRequest("PUT", "/security", "admin", good)); res.StatusCode != 204 {
 		t.Fatalf("status %d: %s", res.StatusCode, res.Body)
 	}

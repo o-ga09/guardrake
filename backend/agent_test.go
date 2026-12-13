@@ -36,8 +36,11 @@ func callTool(name string, args map[string]any) *gollem.Response {
 }
 
 func write(content string) *gollem.Response {
-	return callTool("write_file", map[string]any{"path": "a.txt", "content": content})
+	return callTool("claude_code", map[string]any{"instruction": content})
 }
+
+// code is a Claude Code that does nothing.
+func code(context.Context, string) (string, error) { return "changed", nil }
 
 func exits(codes ...int) (testFunc, *int) {
 	runs := new(int)
@@ -50,7 +53,7 @@ func exits(codes ...int) (testFunc, *int) {
 
 func orchestrate(t *testing.T, llm gollem.LLMClient, test testFunc) Outcome {
 	t.Helper()
-	out, err := Orchestrate(context.Background(), llm, Task{Prompt: "fix it", Workspace: t.TempDir(), Test: test})
+	out, err := Orchestrate(context.Background(), llm, Task{Prompt: "fix it", Workspace: t.TempDir(), Test: test, Code: code})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +127,7 @@ func TestOrchestrateStopsAfterThreeRetries(t *testing.T) {
 
 func TestOrchestrateFailsWhenTheTestCannotRun(t *testing.T) {
 	llm, _ := scripted(callTool("run_tests", nil))
-	_, err := Orchestrate(context.Background(), llm, Task{Prompt: "fix it", Workspace: t.TempDir(),
+	_, err := Orchestrate(context.Background(), llm, Task{Prompt: "fix it", Workspace: t.TempDir(), Code: code,
 		Test: func(context.Context) (CommandResult, error) { return CommandResult{}, context.DeadlineExceeded }})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v", err)
@@ -139,5 +142,30 @@ func TestOrchestrateRetriesAfterTheModelSawAFailure(t *testing.T) {
 	test, runs := exits(1, 1, 0)
 	if out := orchestrate(t, llm, test); !out.Passed || *runs != 3 || out.Failures != 2 {
 		t.Errorf("outcome = %+v, %d runs", out, *runs)
+	}
+}
+
+func TestOrchestrateFailsWhenClaudeCodeCannotRun(t *testing.T) {
+	llm, _ := scripted(write("x"))
+	test, runs := exits(0)
+	_, err := Orchestrate(context.Background(), llm, Task{Prompt: "fix it", Workspace: t.TempDir(), Test: test,
+		Code: func(context.Context, string) (string, error) { return "", errNoToken }})
+	if !errors.Is(err, errNoToken) || *runs != 0 {
+		t.Errorf("err = %v, %d runs", err, *runs)
+	}
+}
+
+func TestOrchestrateBoundsTheCallsOfClaudeCode(t *testing.T) {
+	var responses []*gollem.Response
+	for range maxCodeRuns + 3 {
+		responses = append(responses, write("x"))
+	}
+	llm, _ := scripted(responses...)
+	test, _ := exits(0)
+	calls := 0
+	_, err := Orchestrate(context.Background(), llm, Task{Prompt: "fix it", Workspace: t.TempDir(), Test: test,
+		Code: func(context.Context, string) (string, error) { calls++; return "", nil }})
+	if err != nil || calls != maxCodeRuns {
+		t.Errorf("err = %v, %d calls", err, calls)
 	}
 }

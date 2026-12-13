@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -92,7 +93,7 @@ func TestSandbox(t *testing.T) {
 		var script string
 		w, err := newWorkspaceTools(ws, func(ctx context.Context) (CommandResult, error) {
 			return s.Run(ctx, "sh", "-c", script)
-		})
+		}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,18 +110,23 @@ func TestSandbox(t *testing.T) {
 		}
 		check("cat b.txt; ls new 2>/dev/null; true", "one\n")
 		// The same size as before.
-		if err := w.write("b.txt", "two\n"); err != nil {
+		if err := os.WriteFile(filepath.Join(ws, "b.txt"), []byte("two\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := w.write("new/c.txt", "new\n"); err != nil {
+		if err := os.Mkdir(filepath.Join(ws, "new"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(ws, "new/c.txt"), []byte("new\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		w.changed = time.Now()
 		check("cat b.txt new/c.txt", "two\nnew\n")
 		for _, name := range []string{"b.txt", "new/c.txt"} {
-			if err := w.remove(name); err != nil {
+			if err := os.Remove(filepath.Join(ws, name)); err != nil {
 				t.Fatal(err)
 			}
 		}
+		w.changed = time.Now()
 		check("cat b.txt new/c.txt 2>/dev/null; true", "")
 	})
 	t.Run("deadline", func(t *testing.T) {

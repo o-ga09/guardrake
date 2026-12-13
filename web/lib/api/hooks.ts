@@ -9,6 +9,14 @@ const isActive = (status: TaskStatus) => status === "queued" || status === "runn
 
 export const useSession = () => useQuery({ queryKey: ["session"], queryFn: api.session });
 export const useDashboard = () => useQuery({ queryKey: ["dashboard"], queryFn: api.dashboard });
+export const useClaude = () =>
+  useQuery({
+    queryKey: ["claude"],
+    queryFn: api.claude,
+    // ログインは別の関数が進めるので、終わるまで問い合わせる。
+    refetchInterval: (q) =>
+      ["starting", "waiting_code", "verifying"].includes(q.state.data?.status ?? "") ? 2_000 : false,
+  });
 export const useIntegrations = () => useQuery({ queryKey: ["integrations"], queryFn: api.integrations });
 export const useSandbox = () => useQuery({ queryKey: ["sandbox"], queryFn: api.sandbox });
 export const useSecurity = () => useQuery({ queryKey: ["security"], queryFn: api.security });
@@ -51,6 +59,9 @@ export const useRetryTask = () => useWrite(api.retryTask);
 export const useDiscardTask = () => useWrite(api.discardTask);
 export const useSendMessage = (taskId: string) =>
   useWrite((message: MessageRequest) => api.sendMessage(taskId, message));
+export const useStartClaudeLogin = () => useWrite(api.startClaudeLogin);
+export const useSendClaudeCode = () => useWrite(api.sendClaudeCode);
+export const useLogoutClaude = () => useWrite(api.logoutClaude);
 export const useSaveSandbox = () => useWrite(api.saveSandbox);
 export const useSaveSecurity = () => useWrite(api.saveSecurity);
 export const useSaveSettings = () => useWrite(api.saveSettings);

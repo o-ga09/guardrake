@@ -88,3 +88,9 @@ resource "aws_iam_role" "repo" {
   name               = "guardrake-${var.env}-repo"
   assume_role_policy = local.assume_lambda
 }
+
+# The function that logs in to Claude. It only writes the token.
+resource "aws_iam_role" "login" {
+  name               = "guardrake-${var.env}-login"
+  assume_role_policy = local.assume_lambda
+}

@@ -48,6 +48,9 @@ type api struct {
 	store  appStore
 	blobs  blobs
 	config apiConfig
+	tokens secretStore
+	// startLogin runs the function that logs in to Claude.
+	startLogin func(ctx context.Context, e loginEvent) error
 }
 
 type caller struct {
@@ -136,6 +139,12 @@ func (a *api) route(ctx context.Context, c caller, req httpEvent, body []byte) (
 			return httpResponse{}, forbidden
 		}
 		return done, a.act(ctx, c, parts[1], parts[2], body)
+	case method == http.MethodPost && len(parts) == 2 && parts[0] == "claude":
+		// The login is of the one account the whole service works with.
+		if c.role != roleAdmin {
+			return httpResponse{}, forbidden
+		}
+		return a.claudeAction(ctx, c, parts[1], body)
 	case method == http.MethodPut:
 		if c.role != roleAdmin {
 			return httpResponse{}, forbidden
@@ -154,6 +163,8 @@ func (a *api) route(ctx context.Context, c caller, req httpEvent, body []byte) (
 		return a.security(ctx)
 	case req.RawPath == "/settings":
 		return a.settings(ctx, c)
+	case req.RawPath == "/claude":
+		return a.claudeAccount(ctx)
 	case req.RawPath == "/integrations":
 		return a.integrations(ctx)
 	}
@@ -382,7 +393,7 @@ func parsePatch(patch []byte) ([]fileDiff, []fileChange) {
 	return diffs, files
 }
 
-var secretPattern = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|ya29\.[0-9A-Za-z_-]+|(?i:bearer) [A-Za-z0-9._~+/-]{16,}=*|-----BEGIN [A-Z ]*PRIVATE KEY-----`)
+var secretPattern = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-ant-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|ya29\.[0-9A-Za-z_-]+|(?i:bearer) [A-Za-z0-9._~+/-]{16,}=*|-----BEGIN [A-Z ]*PRIVATE KEY-----`)
 
 type logLine struct {
 	Time string `json:"time"`

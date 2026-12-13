@@ -8,7 +8,7 @@ State は S3 バケット `guardrake-tfstate-<アカウント ID>-<リージョ�
 | --- | --- |
 | `foundation` | ECR、Lambda の実行ロール、AWS の outbound identity federation、Google Cloud の Workload Identity、ACM 証明書(API と画面)と検証用の DNS レコード |
 | `data` | DynamoDB、S3(成果物)、SQS(タスク、リポジトリの操作)と DLQ、Cognito のユーザープール |
-| `app` | Lambda(受付、ワーカー、画面の API、リポジトリの操作)、API Gateway、画面の S3 と CloudFront、DNS レコード、ロググループ、ロールの権限 |
+| `app` | Lambda(受付、ワーカー、画面の API、リポジトリの操作、Claude のログイン)、API Gateway、画面の S3 と CloudFront、DNS レコード、ロググループ、ロールの権限 |
 
 依存は `app` → `data` → `foundation` の向きだけです(`app` は `foundation` の出力も読みます)。下のスタックは上のスタックを参照しません。適用は `foundation`、`data`、`app` の順、削除する場合は逆順です。
 
@@ -123,6 +123,12 @@ aws cognito-idp admin-add-user-to-group --user-pool-id <ID> --username <名前> 
 2. 対象のリポジトリにインストールする。
 3. 秘密鍵を作り、`aws ssm put-parameter --type SecureString --name /guardrake/prod/github-app-private-key --value file://<ファイル>` で登録する。鍵を読めるのは、リポジトリを操作する関数だけです。
 4. `infra/env/prod.env` の `GITHUB_APP_ID` に App ID を書き、`app` を plan、apply する。
+
+### 9. Claude のログイン
+
+画面の「連携」で、管理者が「ログインする」を押し、認可ページのコードを貼り付けます。トークンは `/guardrake/prod/claude-token` に保存されます(有効期間 1 年)。ログインするまで、タスクは失敗します。
+
+既存の環境に適用する場合は、ログイン関数のロールを作るため `foundation` を先に適用します。
 
 ## 依頼の受け口
 

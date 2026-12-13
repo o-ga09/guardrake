@@ -3,6 +3,7 @@ import { accessToken } from "../auth";
 import { loadConfig } from "../config";
 import type { CreateTaskRequest, MessageRequest } from "./requests";
 import {
+  claudeAccountSchema,
   dashboardSchema,
   integrationsSchema,
   sandboxSchema,
@@ -74,6 +75,10 @@ export const api = {
     void (await send(`/tasks/${id(taskId)}/messages`, "POST", message)),
   sandbox: () => get(sandboxSchema, "/sandbox"),
   saveSandbox: async (settings: SandboxSettings) => void (await send("/sandbox", "PUT", settings)),
+  claude: () => get(claudeAccountSchema, "/claude"),
+  startClaudeLogin: async () => void (await send("/claude/login", "POST")),
+  sendClaudeCode: async (code: string) => void (await send("/claude/code", "POST", { code })),
+  logoutClaude: async () => void (await send("/claude/logout", "POST")),
   integrations: () => get(integrationsSchema, "/integrations"),
   security: () => get(securitySchema, "/security"),
   saveSecurity: async (settings: SecuritySettings) => void (await send("/security", "PUT", settings)),

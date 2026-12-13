@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -13,6 +15,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	lambdaapi "github.com/aws/aws-sdk-go-v2/service/lambda"
+	lambdatypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
@@ -73,6 +77,12 @@ func serve(ctx context.Context) error {
 			return err
 		}
 		lambda.Start(r.handle)
+	case "login":
+		l, err := newLambdaLogin(cfg)
+		if err != nil {
+			return err
+		}
+		lambda.Start(l.handle)
 	default:
 		return fmt.Errorf("unknown GUARDRAKE_ROLE %q", role)
 	}
@@ -110,14 +120,28 @@ func newLambdaIngest(cfg aws.Config) (*ingest, error) {
 }
 
 func newLambdaAPI(cfg aws.Config) (*api, error) {
-	v, err := env("TABLE_NAME", "BUCKET_NAME", "REPO_QUEUE_URL", "ALLOWED_REPOS", "MODEL_ID", "MODEL_LOCATION", "GUEST_IMAGE")
+	v, err := env("TABLE_NAME", "BUCKET_NAME", "REPO_QUEUE_URL", "ALLOWED_REPOS", "MODEL_ID", "MODEL_LOCATION", "GUEST_IMAGE",
+		"LOGIN_FUNCTION", "CLAUDE_TOKEN_PARAMETER")
 	if err != nil {
 		return nil, err
 	}
 	store := &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]}
 	queue := &sqsQueue{client: sqs.NewFromConfig(cfg), url: v["REPO_QUEUE_URL"]}
 	repos := strings.Split(v["ALLOWED_REPOS"], ",")
+	functions := lambdaapi.NewFromConfig(cfg)
 	return &api{
+		tokens: &ssmSecret{client: ssm.NewFromConfig(cfg), name: v["CLAUDE_TOKEN_PARAMETER"]},
+		startLogin: func(ctx context.Context, e loginEvent) error {
+			payload, err := json.Marshal(e)
+			if err != nil {
+				return err
+			}
+			// The login outlasts a request of the web UI.
+			_, err = functions.Invoke(ctx, &lambdaapi.InvokeInput{
+				FunctionName: aws.String(v["LOGIN_FUNCTION"]), InvocationType: lambdatypes.InvocationTypeEvent, Payload: payload,
+			})
+			return err
+		},
 		ingest: &ingest{store: store, queue: queue, repos: repos, now: time.Now},
 		store:  store,
 		blobs:  &s3Blobs{client: s3.NewFromConfig(cfg), bucket: v["BUCKET_NAME"]},
@@ -163,7 +187,7 @@ func newLambdaRepo(cfg aws.Config) (*repoWorker, error) {
 
 func newLambdaWorker(cfg aws.Config) (*worker, error) {
 	v, err := env("TABLE_NAME", "BUCKET_NAME", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CREDENTIALS_CONFIG",
-		"GOOGLE_TOKEN_AUDIENCE", "MODEL_ID", "MODEL_LOCATION", "GUEST_IMAGE")
+		"GOOGLE_TOKEN_AUDIENCE", "MODEL_ID", "MODEL_LOCATION", "GUEST_IMAGE", "CLAUDE_DIR", "CLAUDE_TOKEN_PARAMETER")
 	if err != nil {
 		return nil, err
 	}
@@ -177,10 +201,21 @@ func newLambdaWorker(cfg aws.Config) (*worker, error) {
 		// GetWebIdentityToken is not offered by the global endpoint.
 		o.Region = cfg.Region
 	})
+	store := &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]}
+	claudeToken := &ssmSecret{client: ssm.NewFromConfig(cfg), name: v["CLAUDE_TOKEN_PARAMETER"]}
 	return &worker{
-		store: &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]},
+		store: store,
 		blobs: &s3Blobs{client: s3.NewFromConfig(cfg), bucket: v["BUCKET_NAME"]},
 		run: func(ctx context.Context, workspace, prompt string, seed []byte, timeout time.Duration) (taskResult, error) {
+			// Read for each task, so that a new login is taken without a deploy.
+			token, err := claudeToken.Get(ctx)
+			if err != nil {
+				return taskResult{}, err
+			}
+			security := defaultSecuritySettings()
+			if err := store.Setting(ctx, settingSecurity, &security); err != nil {
+				return taskResult{}, err
+			}
 			if err := writeToken(ctx, tokens, v["GOOGLE_TOKEN_AUDIENCE"]); err != nil {
 				return taskResult{}, fmt.Errorf("get the identity token: %w", err)
 			}
@@ -195,9 +230,28 @@ func newLambdaWorker(cfg aws.Config) (*worker, error) {
 				workspace: workspace, image: v["GUEST_IMAGE"], timeout: timeout,
 				command: []string{"go", "test", "./..."}, task: prompt, llm: llm,
 				seed: seed, summary: &summary,
+				claude: claudeConfig{
+					Dir: v["CLAUDE_DIR"], Token: token, Model: os.Getenv("CLAUDE_MODEL"),
+					WebSearch: security.WebSearch, FetchDomains: security.FetchDomains,
+				},
 			}, &patch, logs)
-			return taskResult{patch: patch.Bytes(), log: []byte(logs.String()), passed: err == nil && code == 0, summary: summary}, err
+			result := taskResult{patch: patch.Bytes(), log: []byte(logs.String()), passed: err == nil && code == 0, summary: summary}
+			result, held := withoutToken(result, token)
+			return result, errors.Join(err, held)
 		},
+	}, nil
+}
+
+func newLambdaLogin(cfg aws.Config) (*claudeLogin, error) {
+	v, err := env("TABLE_NAME", "GUEST_IMAGE", "CLAUDE_DIR", "CLAUDE_TOKEN_PARAMETER")
+	if err != nil {
+		return nil, err
+	}
+	return &claudeLogin{
+		store:    &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]},
+		tokens:   &ssmSecret{client: ssm.NewFromConfig(cfg), name: v["CLAUDE_TOKEN_PARAMETER"]},
+		terminal: setupTokenTerminal(v["GUEST_IMAGE"], v["CLAUDE_DIR"]),
+		poll:     time.Second, keyDelay: time.Second,
 	}, nil
 }
 

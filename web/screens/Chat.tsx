@@ -97,7 +97,7 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
         )}
         <LogConsole
           title="サンドボックス実行ログ"
-          meta={`${task.sandbox.id} ・ 隔離(外部ネットワークなし、AWS 認証情報なし)`}
+          meta={`${task.sandbox.id} ・ 隔離(接続は許可先のみ、AWS 認証情報なし)`}
           lines={task.logs}
           failed={task.status === "failed"}
           status={

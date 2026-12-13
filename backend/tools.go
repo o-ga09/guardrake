@@ -18,12 +18,14 @@ import (
 const (
 	// maxTestRuns is the first run of the tests and 3 retries.
 	maxTestRuns = 4
+	// maxCodeRuns bounds what one task spends of Claude.
+	maxCodeRuns = 6
 
 	maxFileSize = 256 << 10
 	maxFiles    = 2000
 	// testOutputLimit is how much of each stream of a test the model is sent.
 	testOutputLimit = 16 << 10
-	// guestSettle is how long after a write of the host the tests wait: the
+	// guestSettle is how long after a change the tests wait: the test
 	// guest reuses the names and attributes of a mount for up to a second.
 	guestSettle = 1100 * time.Millisecond
 )
@@ -31,29 +33,35 @@ const (
 // testFunc runs the tests of the task on the workspace.
 type testFunc func(ctx context.Context) (CommandResult, error)
 
-// workspaceTools are what the model may do. The files are read and written on
-// the host; only the tests run in the sandbox.
+// codeFunc has Claude Code carry out an instruction on the workspace.
+type codeFunc func(ctx context.Context, instruction string) (string, error)
+
+// workspaceTools are what the orchestrating model may do. It reads files on the
+// host; changes are made and tests are run in sandboxes.
 type workspaceTools struct {
-	// root keeps every access in the workspace: the guest writes it, and can
+	// root keeps every read in the workspace: the guest writes it, and can
 	// leave links that point anywhere.
 	root *os.Root
 	test testFunc
+	code codeFunc
+	// coded counts the calls of code.
+	coded int
 
 	tested   bool // the workspace has not changed since the last run
 	last     CommandResult
 	runs     int
 	failures int
-	changed  time.Time // the last write of the host
-	// fatal is why the tests could not be run at all, which ends the task.
+	changed  time.Time // the last change
+	// fatal is why the tests or Claude Code could not be run at all, which ends the task.
 	fatal error
 }
 
-func newWorkspaceTools(workspace string, test testFunc) (*workspaceTools, error) {
+func newWorkspaceTools(workspace string, test testFunc, code codeFunc) (*workspaceTools, error) {
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
 		return nil, err
 	}
-	return &workspaceTools{root: root, test: test}, nil
+	return &workspaceTools{root: root, test: test, code: code}, nil
 }
 
 func (w *workspaceTools) close() error { return w.root.Close() }
@@ -125,22 +133,11 @@ func (w *workspaceTools) tools() []gollem.Tool {
 				content, err := w.read(str(args, "path"))
 				return map[string]any{"content": content}, err
 			}),
-		define("write_file", "Create a file, or replace all of its content.", map[string]*gollem.Parameter{
-			"path":    filePath,
-			"content": param("The whole new content"),
-		}, func(_ context.Context, args map[string]any) (map[string]any, error) {
-			return map[string]any{"ok": true}, w.write(str(args, "path"), str(args, "content"))
-		}),
-		define("edit_file", "Replace one occurrence of a text in a file.", map[string]*gollem.Parameter{
-			"path": filePath,
-			"old":  param("Text to replace; it must occur exactly once"),
-			"new":  param("Text to put in its place"),
-		}, func(_ context.Context, args map[string]any) (map[string]any, error) {
-			return map[string]any{"ok": true}, w.edit(str(args, "path"), str(args, "old"), str(args, "new"))
-		}),
-		define("delete_file", "Delete a file.", map[string]*gollem.Parameter{"path": filePath},
-			func(_ context.Context, args map[string]any) (map[string]any, error) {
-				return map[string]any{"ok": true}, w.remove(str(args, "path"))
+		define("claude_code", "Have Claude Code change the workspace. It reads and edits files and runs commands. A later call continues its conversation.",
+			map[string]*gollem.Parameter{"instruction": param("What to do, with all it needs to know")},
+			func(ctx context.Context, args map[string]any) (map[string]any, error) {
+				answer, err := w.runCode(ctx, str(args, "instruction"))
+				return map[string]any{"answer": answer}, err
 			}),
 		define("run_tests", "Run the tests of the workspace in the sandbox, which has no network.", nil,
 			func(ctx context.Context, _ map[string]any) (map[string]any, error) {
@@ -159,27 +156,6 @@ func (w *workspaceTools) tools() []gollem.Tool {
 // clean takes a path as the model gives it, which may be the guest's.
 func clean(name string) string {
 	return path.Clean(strings.TrimPrefix(name, guestWorkspace+"/"))
-}
-
-// writable returns the cleaned path of a file that may be changed: a regular
-// file or none, outside of .git.
-func (w *workspaceTools) writable(name string) (string, error) {
-	name = clean(name)
-	for _, part := range strings.Split(name, "/") {
-		if strings.EqualFold(part, ".git") {
-			return "", fmt.Errorf("%s: .git may not be written", name)
-		}
-	}
-	info, err := w.root.Lstat(name)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return name, nil
-	case err != nil:
-		return "", err
-	case !info.Mode().IsRegular():
-		return "", fmt.Errorf("%s is not a regular file", name)
-	}
-	return name, nil
 }
 
 func (w *workspaceTools) listFiles() (map[string]any, error) {
@@ -223,40 +199,19 @@ func (w *workspaceTools) read(name string) (string, error) {
 	return string(content), nil
 }
 
-func (w *workspaceTools) write(name, content string) error {
-	name, err := w.writable(name)
+func (w *workspaceTools) runCode(ctx context.Context, instruction string) (string, error) {
+	if w.coded >= maxCodeRuns {
+		return "", errors.New("Claude Code has been called too many times; run the tests and report")
+	}
+	w.coded++
+	answer, err := w.code(ctx, instruction)
+	// Whether it succeeded or not, the files may have changed.
+	w.tested, w.changed = false, time.Now()
 	if err != nil {
-		return err
+		w.fatal = err
 	}
-	if err := w.root.MkdirAll(path.Dir(name), 0o755); err != nil {
-		return err
-	}
-	defer w.touched()
-	return w.root.WriteFile(name, []byte(content), 0o644)
+	return answer, err
 }
-
-func (w *workspaceTools) edit(name, old, new string) error {
-	content, err := w.read(name)
-	if err != nil {
-		return err
-	}
-	if n := strings.Count(content, old); n != 1 {
-		return fmt.Errorf("the old text occurs %d times in %s, not once", n, name)
-	}
-	return w.write(name, strings.Replace(content, old, new, 1))
-}
-
-func (w *workspaceTools) remove(name string) error {
-	name, err := w.writable(name)
-	if err != nil {
-		return err
-	}
-	defer w.touched()
-	return w.root.Remove(name)
-}
-
-// touched records that the workspace has just changed.
-func (w *workspaceTools) touched() { w.tested, w.changed = false, time.Now() }
 
 // tail is the end of s, where a failure is reported.
 func tail(s string, limit int) string {

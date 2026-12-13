@@ -139,3 +139,17 @@ func TestDotGitIsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestFetchDomains(t *testing.T) {
+	for domain, ok := range map[string]bool{
+		"pkg.go.dev": true, "example.com": true,
+		"*": false, "*.example.com": false, "169.254.169.254": false, "localhost": false,
+		"https://example.com": false, "example.com:443": false,
+	} {
+		s := defaultSecuritySettings()
+		s.FetchDomains = []string{domain}
+		if err := s.validate(); (err == nil) != ok {
+			t.Errorf("%s: %v", domain, err)
+		}
+	}
+}
