@@ -35,15 +35,20 @@ export function TaskActions({
   const error = approve.error ?? retry.error ?? discard.error;
 
   const open = () => setConfirming(true);
+  const { patchSha256 } = task;
+  const submitApproval = () => patchSha256 && approve.mutate({ taskId: task.id, patchSha256 });
+  // PR の作成が止まったままのときは、API がもう一度の承認を受け付ける。
+  const [shownAt] = useState(() => Date.now());
+  const stuck = task.status === "approved" && shownAt - Date.parse(task.updatedAt) > 15 * 60_000;
 
   return (
     <Stack gap={2}>
       {task.status === "awaiting_approval" && (
         <ApprovalBar
-          onApprove={() => approve.mutate(task.id)}
+          onApprove={submitApproval}
           onRevise={onRevise}
           onDiscard={open}
-          disabled={busy || approve.isSuccess}
+          disabled={busy || approve.isSuccess || !patchSha256}
           reviseLabel={reviseLabel}
           discardLabel={discardLabel}
         />
@@ -55,6 +60,13 @@ export function TaskActions({
             承認済み({task.approval.by} ・ {clock(task.approval.at, timezone)})
           </Text>
         </>
+      )}
+      {stuck && (
+        <Row>
+          <Button icon="refresh" onClick={submitApproval} disabled={busy || approve.isSuccess || !patchSha256}>
+            PR の作成をやり直す
+          </Button>
+        </Row>
       )}
       {task.status === "failed" && (
         <Row>
@@ -68,7 +80,7 @@ export function TaskActions({
       )}
       {error && <ErrorMessage message={`操作できませんでした。${error.message}`} />}
       <Dialog open={confirming} title={`タスク ${taskNumber(task.id)} を破棄しますか?`} onClose={() => setConfirming(false)}>
-        <Text>差分とサンドボックスは削除され、元に戻せません。</Text>
+        <Text>差分は表示できなくなり、元に戻せません。</Text>
         <Row>
           <Button
             variant="danger"

@@ -1,0 +1,201 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-lambda-go/events"
+)
+
+const patchText = `diff --git a/main.go b/main.go
+index 1111111..2222222 100644
+--- a/main.go
++++ b/main.go
+@@ -1 +1,2 @@
+ package main
++--- not a header
+`
+
+func newAPI() (*api, *fakeStore, *fakeQueue, fakeBlobs) {
+	store, queue, blobs := newFakeStore(), &fakeQueue{}, fakeBlobs{}
+	return &api{
+		ingest: &ingest{store: store, queue: queue, repos: []string{"o-ga09/sample"}, now: func() time.Time { return testNow }},
+		store:  store, blobs: blobs,
+		config: apiConfig{region: "ap-northeast-1", model: "m"},
+	}, store, queue, blobs
+}
+
+// apiRequest is a request of a user in the group, with a token API Gateway has
+// verified.
+func apiRequest(method, path, group, body string) events.APIGatewayV2HTTPRequest {
+	req := httpRequest(path, body, nil)
+	req.RequestContext.HTTP.Method = method
+	req.RequestContext.RequestID = "r1"
+	req.RequestContext.Authorizer = &events.APIGatewayV2HTTPRequestContextAuthorizerDescription{
+		JWT: &events.APIGatewayV2HTTPRequestContextAuthorizerJWTDescription{
+			Claims: map[string]string{"username": "dev", "cognito:groups": "[" + group + "]"},
+		},
+	}
+	return req
+}
+
+func call(t *testing.T, a *api, req events.APIGatewayV2HTTPRequest) httpResponse {
+	t.Helper()
+	res, err := a.handle(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func awaiting(store *fakeStore, blobs fakeBlobs) {
+	blobs["artifacts/task_1/patch.diff"] = []byte(patchText)
+	store.add(taskRecord{
+		PK: "task#task_1", Status: statusAwaitingApproval, Repo: "o-ga09/sample", Branch: "main",
+		UserPrompt: "fix", UpdatedAt: testNow.Unix(), PatchSHA256: digest([]byte(patchText)),
+	})
+}
+
+func approval() string { return `{"patch_sha256":"` + digest([]byte(patchText)) + `"}` }
+
+func TestAPIRefusesARequestWithoutAToken(t *testing.T) {
+	a, _, _, _ := newAPI()
+	if res := call(t, a, httpRequest("/tasks", "{}", nil)); res.StatusCode != 401 {
+		t.Errorf("status %d", res.StatusCode)
+	}
+}
+
+func TestAPIRoles(t *testing.T) {
+	for name, req := range map[string]events.APIGatewayV2HTTPRequest{
+		"viewer creates":    apiRequest("POST", "/tasks", "", `{"repo":"o-ga09/sample","prompt":"x"}`),
+		"viewer approves":   apiRequest("POST", "/tasks/task_1/approve", "viewer", approval()),
+		"approver settings": apiRequest("PUT", "/security", "approver", `{}`),
+	} {
+		a, store, queue, blobs := newAPI()
+		awaiting(store, blobs)
+		if res := call(t, a, req); res.StatusCode != 403 || len(queue.bodies) != 0 {
+			t.Errorf("%s: status %d, %d messages", name, res.StatusCode, len(queue.bodies))
+		}
+	}
+}
+
+func TestAPICreatesATask(t *testing.T) {
+	a, store, queue, _ := newAPI()
+	res := call(t, a, apiRequest("POST", "/tasks", "approver",
+		`{"repo":"o-ga09/sample","branch":"main","prompt":"x","title":"T","run_tests":true}`))
+	if res.StatusCode != 202 || res.Body != "task_1" {
+		t.Fatalf("status %d: %s", res.StatusCode, res.Body)
+	}
+	got := sent(t, queue)
+	if len(got) != 1 || got[0].TimeoutMinutes != 10 || !got[0].AddTests || store.records["task_1"].Requester != "dev" {
+		t.Errorf("sent %+v", got)
+	}
+	for _, body := range []string{
+		`{"repo":"other/repo","prompt":"x"}`,
+		`{"repo":"o-ga09/sample","branch":"--upload-pack=x","prompt":"x"}`,
+	} {
+		if res := call(t, a, apiRequest("POST", "/tasks", "admin", body)); res.StatusCode != 400 {
+			t.Errorf("%s: status %d", body, res.StatusCode)
+		}
+	}
+}
+
+func TestAPIApprovesOnlyThePatchThatWasShownAndOnlyOnce(t *testing.T) {
+	a, store, queue, blobs := newAPI()
+	awaiting(store, blobs)
+	other := apiRequest("POST", "/tasks/task_1/approve", "approver", `{"patch_sha256":"abc"}`)
+	if res := call(t, a, other); res.StatusCode != 409 || len(queue.bodies) != 0 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	req := apiRequest("POST", "/tasks/task_1/approve", "approver", approval())
+	if res := call(t, a, req); res.StatusCode != 204 {
+		t.Fatalf("status %d: %s", res.StatusCode, res.Body)
+	}
+	if res := call(t, a, req); res.StatusCode != 409 {
+		t.Errorf("second approval: status %d", res.StatusCode)
+	}
+	if got := sent(t, queue); len(got) != 1 || got[0].Action != actionPublish || store.records["task_1"].ApprovedBy != "dev" {
+		t.Errorf("sent %+v", got)
+	}
+}
+
+func TestAPIDoesNotApproveAfterTheRetention(t *testing.T) {
+	a, store, queue, blobs := newAPI()
+	awaiting(store, blobs)
+	a.ingest.now = func() time.Time { return testNow.Add(25 * time.Hour) }
+	if res := call(t, a, apiRequest("POST", "/tasks/task_1/approve", "admin", approval())); res.StatusCode != 409 || len(queue.bodies) != 0 {
+		t.Errorf("status %d", res.StatusCode)
+	}
+}
+
+func TestAPIRevisionStartsFromThePatch(t *testing.T) {
+	a, store, queue, blobs := newAPI()
+	awaiting(store, blobs)
+	res := call(t, a, apiRequest("POST", "/tasks/task_1/messages", "approver", `{"text":"also this"}`))
+	got := sent(t, queue)
+	if res.StatusCode != 204 || len(got) != 1 || !got[0].Revise || got[0].UserPrompt != "fix\n\nalso this" {
+		t.Errorf("status %d, sent %+v", res.StatusCode, got)
+	}
+	if store.status["task_1"] != statusQueued {
+		t.Errorf("status %q", store.status["task_1"])
+	}
+}
+
+func TestAPIDetailShowsTheArtifacts(t *testing.T) {
+	a, store, _, blobs := newAPI()
+	awaiting(store, blobs)
+	blobs["artifacts/task_1/test.log"] = []byte("time=2027-01-15T08:00:00Z level=INFO msg=tool\n--- FAIL: TestA (0s)\n--- PASS: TestA (0s)\nok  \texample\t1s\ntoken ghp_abcdefghijklmnopqrstuvwxyz\n")
+	res := call(t, a, apiRequest("GET", "/tasks/task_1", "", ""))
+	var out struct {
+		PatchSHA256 string              `json:"patchSha256"`
+		Files       []fileChange        `json:"files"`
+		Diffs       []fileDiff          `json:"diffs"`
+		Logs        []logLine           `json:"logs"`
+		Tests       []map[string]string `json:"tests"`
+	}
+	if err := json.Unmarshal([]byte(res.Body), &out); err != nil {
+		t.Fatalf("%v: %s", err, res.Body)
+	}
+	if len(out.Files) != 1 || out.Files[0] != (fileChange{Path: "main.go", Added: 1}) || out.PatchSHA256 == "" {
+		t.Errorf("files %+v", out.Files)
+	}
+	if len(out.Diffs) != 1 || len(out.Diffs[0].Lines) != 3 {
+		t.Errorf("diffs %+v", out.Diffs)
+	}
+	if len(out.Tests) != 2 || out.Tests[0]["result"] != "passed" {
+		t.Errorf("tests %+v", out.Tests)
+	}
+	if out.Logs[0].Tag != "LLM" || strings.Contains(res.Body, "ghp_") {
+		t.Errorf("logs %+v", out.Logs)
+	}
+}
+
+func TestAPIListsAndCounts(t *testing.T) {
+	a, store, _, _ := newAPI()
+	for _, id := range []string{"task_2", "task_10"} {
+		store.add(taskRecord{PK: "task#" + id, Status: statusFailed, Repo: "o-ga09/sample", UserPrompt: "x"})
+	}
+	res := call(t, a, apiRequest("GET", "/tasks", "", ""))
+	// The newest first, by number.
+	if strings.Index(res.Body, "task_10") > strings.Index(res.Body, `"task_2"`) || !strings.Contains(res.Body, `"successRate":0`) {
+		t.Errorf("body %s", res.Body)
+	}
+}
+
+func TestAPISavesSettings(t *testing.T) {
+	a, _, _, _ := newAPI()
+	good := `{"maskLogs":true,"restrictPaths":true,"protectBranches":true,"allowedPaths":["a/**"],"deniedPaths":[]}`
+	if res := call(t, a, apiRequest("PUT", "/security", "admin", good)); res.StatusCode != 204 {
+		t.Fatalf("status %d: %s", res.StatusCode, res.Body)
+	}
+	if res := call(t, a, apiRequest("GET", "/security", "", "")); !strings.Contains(res.Body, "a/**") {
+		t.Errorf("body %s", res.Body)
+	}
+	bad := strings.Replace(good, "a/**", "../x", 1)
+	if res := call(t, a, apiRequest("PUT", "/security", "admin", bad)); res.StatusCode != 400 {
+		t.Errorf("status %d", res.StatusCode)
+	}
+}

@@ -5,7 +5,7 @@ import { api, type TaskFilter } from "./client";
 import type { MessageRequest } from "./requests";
 import type { Task, TaskStatus } from "./schemas";
 
-const isActive = (status: TaskStatus) => status === "queued" || status === "running" || status === "testing";
+const isActive = (status: TaskStatus) => status === "queued" || status === "running" || status === "testing" || status === "approved";
 
 export const useSession = () => useQuery({ queryKey: ["session"], queryFn: api.session });
 export const useDashboard = () => useQuery({ queryKey: ["dashboard"], queryFn: api.dashboard });

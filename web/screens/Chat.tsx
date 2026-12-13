@@ -13,7 +13,7 @@ import { Row, Stack } from "@/components/ui/layout";
 import { FileChangeRow, IntegrationRow, KeyValue } from "@/components/ui/rows";
 import { Badge, StatusBadge } from "@/components/ui/StatusBadge";
 import { Code, List, Text } from "@/components/ui/Text";
-import { useSendMessage, useSession, useTask } from "@/lib/api/hooks";
+import { useIntegrations, useSendMessage, useSession, useTask } from "@/lib/api/hooks";
 import type { Session, Task } from "@/lib/api/schemas";
 import { clock, duration, gigabytes, sandboxLabels, statusLabels, taskNumber } from "@/lib/format";
 import { QueryState } from "./shared/QueryState";
@@ -58,7 +58,8 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
   const timezone = useTimezone();
   const time = (iso: string) => clock(iso, timezone);
   const active = task.status === "queued" || task.status === "running" || task.status === "testing";
-  const reviewable = task.diffs.length > 0 && (task.status === "awaiting_approval" || task.status === "completed");
+  const reviewable =
+    task.status === "awaiting_approval" || task.status === "approved" || (task.status === "completed" && task.diffs.length > 0);
 
   return (
     <Stack gap={4}>
@@ -103,7 +104,7 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
             active
               ? `状態: ${statusLabels[task.status].label}`
               : task.status === "failed"
-                ? "状態: 失敗(終了コード 1、Pull Request は作成していません)"
+                ? "状態: 失敗(Pull Request は作成していません)"
                 : "状態: 実行完了"
           }
         />
@@ -112,10 +113,13 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
       {reviewable && (
         <ChatMessage role="agent" time={time(task.approval?.at ?? task.updatedAt)}>
           <Text block>修正とテストが完了し、隔離サンドボックス環境でテストが成功しました。</Text>
-          <Stack gap={1}>
-            <Text variant="strong">変更点:</Text>
-            <List items={task.changes} />
-          </Stack>
+          {task.changes.length > 0 && (
+            <Stack gap={1}>
+              <Text variant="strong">変更点:</Text>
+              <Prose>{task.changes.join("\n")}</Prose>
+            </Stack>
+          )}
+          {task.notice && <ErrorMessage message={task.notice} />}
           <Text block>修正の git diff は以下の通りです。内容を確認して GitHub に Pull Request を作成しますか?</Text>
           {task.diffs.map((d) => (
             <DiffView key={d.file} {...d} />
@@ -135,7 +139,7 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
                   <List items={task.failure.tests} />
                 </>
               )}
-              <Text block>原因の推定: {task.failure.cause}</Text>
+              <Text block>原因: {task.failure.cause}</Text>
             </Stack>
           )}
           <Text block>再試行しますか?</Text>
@@ -150,7 +154,7 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
           </Card>
           <Text block>
             Pull Request を作成し、サンドボックスを破棄しました。
-            {task.slackNotify && session && `Slack の ${session.slackChannel} のスレッドに通知しました。`}
+            {task.slackNotify && session?.slackChannel && `Slack の ${session.slackChannel} のスレッドに通知しました。`}
           </Text>
           <Row>
             <ButtonLink href={task.pullRequest.url} external icon="link">
@@ -172,6 +176,8 @@ const results = { passed: { label: "成功", tone: "success" }, failed: { label:
 
 function Context({ task, session }: { task: Task; session?: Session }) {
   const { sandbox } = task;
+  const github = useIntegrations().data?.find((i) => i.id === "github");
+  const slack = session?.slackChannel;
   return (
     <>
       <Card title="サンドボックスの状態">
@@ -195,15 +201,15 @@ function Context({ task, session }: { task: Task; session?: Session }) {
       <Card title="対象と連携先">
         <IntegrationRow
           icon="branch"
-          label="GitHub ・ 接続中"
+          label={`GitHub ・ ${github?.state === "connected" ? "接続中" : "未接続"}`}
           name={task.repo}
           detail={task.pullRequest ? `PR #${task.pullRequest.number}` : task.workBranch ? `branch: ${task.workBranch}` : undefined}
         />
         <IntegrationRow
           icon="bell"
-          label="Slack 通知 ・ 接続中"
-          name={session?.slackChannel ?? "—"}
-          detail={task.slackNotify ? "スレッド: 有効" : "通知しない"}
+          label={`Slack 通知 ・ ${slack ? "接続中" : "未接続"}`}
+          name={slack || "—"}
+          detail={task.slackNotify && slack ? "スレッド: 有効" : "通知しない"}
         />
         <IntegrationRow icon="box" label="AWS ホスト ・ 稼働中" name="Lambda ARM64" detail="厳密な隔離" />
       </Card>

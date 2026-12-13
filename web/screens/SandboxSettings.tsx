@@ -89,7 +89,7 @@ function SettingsForm({ data }: { data: Sandbox }) {
         <SettingRow title="実行時間">
           <Select label="実行時間" options={options([5, 10, 30], "分")} {...register("timeoutMinutes", number)} />
         </SettingRow>
-        <SettingRow title="同時実行の VM 数" description="上限は 3 です。">
+        <SettingRow title="同時実行の VM 数" description="保存するだけで、まだ実行に反映されません。">
           <Select label="同時実行の VM 数" options={options([1, 3], "台")} {...register("concurrency", number)} />
         </SettingRow>
       </Card>
@@ -101,16 +101,16 @@ function SettingsForm({ data }: { data: Sandbox }) {
         <SettingRow title="AWS 認証情報を渡さない">
           <Switch label="AWS 認証情報を渡さない" checked locked />
         </SettingRow>
-        <SettingRow title="ルートファイルシステムを読み取り専用にする" description="書き込めるのは作業ディレクトリだけです。">
+        <SettingRow title="ルートファイルシステムを読み取り専用にする" description="保存するだけで、まだ実行に反映されません。">
           <Switch label="ルートファイルシステムを読み取り専用にする" checked={readOnlyRootfs} onChange={toggle("readOnlyRootfs")} />
         </SettingRow>
-        <SettingRow title="非特権ユーザーで実行" description="root 権限を使いません。">
+        <SettingRow title="非特権ユーザーで実行" description="保存するだけで、まだ実行に反映されません。">
           <Switch label="非特権ユーザーで実行" checked={unprivileged} onChange={toggle("unprivileged")} />
         </SettingRow>
       </Card>
 
       <Card title="承認待ちの保持">
-        <SettingRow title="成果物の保持時間" description="過ぎた成果物は削除します。元に戻せません。">
+        <SettingRow title="成果物の保持時間" description="過ぎた差分は承認できなくなります。ファイルは 3 日後に削除します。">
           <Select label="成果物の保持時間" options={options([1, 24, 72], "時間")} {...register("retentionHours", number)} />
         </SettingRow>
       </Card>

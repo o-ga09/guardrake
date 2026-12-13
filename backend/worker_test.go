@@ -58,7 +58,7 @@ func newWorker(t *testing.T, result taskResult, err error) (*worker, *fakeStore,
 	return &worker{
 		store: store,
 		blobs: blobs,
-		run: func(_ context.Context, workspace, _ string, _ time.Duration) (taskResult, error) {
+		run: func(_ context.Context, workspace, _ string, _ []byte, _ time.Duration) (taskResult, error) {
 			if _, statErr := os.Stat(filepath.Join(workspace, "go.mod")); statErr != nil {
 				t.Errorf("workspace: %v", statErr)
 			}
@@ -167,7 +167,7 @@ func TestExtractStaysInTheDirectory(t *testing.T) {
 func TestWorkerStopsATaskBeforeTheFunctionDoes(t *testing.T) {
 	w, _, _ := newWorker(t, taskResult{}, nil)
 	var got time.Time
-	w.run = func(ctx context.Context, _, _ string, _ time.Duration) (taskResult, error) {
+	w.run = func(ctx context.Context, _, _ string, _ []byte, _ time.Duration) (taskResult, error) {
 		got, _ = ctx.Deadline()
 		return taskResult{}, nil
 	}

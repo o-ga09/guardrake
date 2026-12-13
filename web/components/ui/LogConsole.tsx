@@ -50,7 +50,7 @@ export function LogConsole({
         <pre className="overflow-x-auto border-t border-border px-4 py-3 font-mono text-code" tabIndex={0}>
           {lines.map((line, i) => (
             <span key={i} className="block">
-              <span className="text-text-muted">[{line.time}] </span>
+              {line.time && <span className="text-text-muted">[{line.time}] </span>}
               <span className={tags[line.tag]}>[{line.tag}] </span>
               {line.text}
             </span>

@@ -25,7 +25,7 @@ export const sessionSchema = z.object({
   model: z.string(),
   slackChannel: z.string(),
   runningSandboxes: z.number(),
-  repositories: z.array(z.object({ name: z.string(), branches: z.array(z.string()) })),
+  repositories: z.array(z.object({ name: z.string() })),
 });
 export type Session = z.infer<typeof sessionSchema>;
 
@@ -67,6 +67,10 @@ export const taskSchema = taskSummarySchema.extend({
   approval: z.object({ by: z.string(), at: z.string() }).nullable(),
   pullRequest: z.object({ number: z.number(), url: z.string(), title: z.string() }).nullable(),
   messages: z.array(z.object({ text: z.string(), at: z.string() })),
+  /** 差分を出せない、PR を作れなかった、などの知らせ。 */
+  notice: z.string().nullable(),
+  /** 表示中の差分の名前。null なら承認できない。 */
+  patchSha256: z.string().nullable(),
   sandbox: z.object({
     id: z.string(),
     cpuPercent: z.number().nullable(),
@@ -96,7 +100,7 @@ export const dashboardSchema = z.object({
   runs: z.number(),
   failures: z.number(),
   averageSeconds: z.number().nullable(),
-  llmCostUsd: z.number(),
+  llmCostUsd: z.number().nullable(),
 });
 export type Dashboard = z.infer<typeof dashboardSchema>;
 

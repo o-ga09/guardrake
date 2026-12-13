@@ -7,6 +7,9 @@ import type { ReactNode } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { useSession } from "@/lib/api/hooks";
+import { signOut } from "@/lib/auth";
+import { authEnabled } from "@/lib/config";
+import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Icon, type IconName } from "../ui/Icon";
 import { Badge } from "../ui/StatusBadge";
@@ -99,6 +102,11 @@ export function AppShell({
                 <span className="block text-caption text-text-muted">{session.region}</span>
               </span>
             </div>
+          )}
+          {authEnabled && (
+            <Button small variant="ghost" onClick={() => void signOut()}>
+              サインアウト
+            </Button>
           )}
         </div>
       </header>

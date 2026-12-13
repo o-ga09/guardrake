@@ -6,7 +6,6 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start",
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run"
@@ -15,6 +14,7 @@
     "@hookform/resolvers": "^7.0.16",
     "@tanstack/react-query": "^5.108.7",
     "next": "16.5.1",
+    "oidc-client-ts": "^3.5.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-hook-form": "^7.93.0",

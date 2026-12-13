@@ -3,7 +3,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { useForm, useWatch } from "react-hook-form";
+import { useForm } from "react-hook-form";
 import { AppShell } from "@/components/layout/AppShell";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
@@ -15,7 +15,7 @@ import { Code, Text } from "@/components/ui/Text";
 import { useCreateTask, useFetchTask, useSandbox, useSession, useTasks } from "@/lib/api/hooks";
 import { createTaskSchema, type CreateTaskRequest } from "@/lib/api/requests";
 import type { Session, TaskSummary } from "@/lib/api/schemas";
-import { duration, taskNumber } from "@/lib/format";
+import { duration, taskHref, taskNumber } from "@/lib/format";
 import { clearDraft, loadDraft, saveDraft } from "@/lib/draft";
 import { QueryState } from "./shared/QueryState";
 
@@ -42,21 +42,19 @@ function TaskForm({ session }: { session: Session }) {
   const [copyError, setCopyError] = useState<string>();
 
   const [first] = session.repositories;
-  const { register, handleSubmit, control, setValue, getValues, reset, formState } = useForm<CreateTaskRequest>({
+  const { register, handleSubmit, setValue, getValues, reset, formState } = useForm<CreateTaskRequest>({
     resolver: zodResolver(createTaskSchema),
     defaultValues: {
       repo: first?.name ?? "",
-      branch: first?.branches[0] ?? "",
+      branch: "main",
       title: "",
       prompt: "",
       origin: "",
       run_tests: true,
-      slack_notify: true,
+      slack_notify: session.slackChannel !== "",
     },
   });
   const { errors } = formState;
-  const repo = useWatch({ control, name: "repo" });
-  const branches = session.repositories.find((r) => r.name === repo)?.branches ?? [];
   const timeout = sandbox.data?.settings.timeoutMinutes;
 
   // 下書きはブラウザにしかないので、表示のあとで読み込む。
@@ -71,7 +69,7 @@ function TaskForm({ session }: { session: Session }) {
       {
         onSuccess: (id) => {
           clearDraft();
-          router.push(`/tasks/${id}`);
+          router.push(taskHref(id));
         },
       },
     ),
@@ -104,19 +102,9 @@ function TaskForm({ session }: { session: Session }) {
                 label="リポジトリ"
                 options={session.repositories.map((r) => ({ value: r.name, label: r.name }))}
                 error={errors.repo?.message}
-                {...register("repo", {
-                  onChange: (e) => {
-                    const next = session.repositories.find((r) => r.name === e.target.value);
-                    setValue("branch", next?.branches[0] ?? "");
-                  },
-                })}
+                {...register("repo")}
               />
-              <SelectField
-                label="ベースブランチ"
-                options={branches.map((b) => ({ value: b, label: b }))}
-                error={errors.branch?.message}
-                {...register("branch")}
-              />
+              <TextField label="ベースブランチ" error={errors.branch?.message} {...register("branch")} />
               <SelectField label="エージェント(LLM)" options={[{ value: session.model, label: session.model }]} />
               <SelectField
                 label="サンドボックス"
@@ -139,7 +127,11 @@ function TaskForm({ session }: { session: Session }) {
             />
             <Checkbox
               label="進捗を Slack のスレッドに通知する"
-              description={`${session.slackChannel} に、承認待ちと失敗を通知します。`}
+              description={
+                session.slackChannel
+                  ? `${session.slackChannel} に、承認待ちと失敗を通知します。`
+                  : "通知の送信は、まだ使えません。"
+              }
               {...register("slack_notify")}
             />
             <Text variant="sm" tone="muted" block>

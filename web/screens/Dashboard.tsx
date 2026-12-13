@@ -12,9 +12,9 @@ import { IntegrationRow, KeyValue } from "@/components/ui/rows";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Tabs } from "@/components/ui/Tabs";
 import { Code, Heading, Text, TextLink } from "@/components/ui/Text";
-import { useDashboard, useSession, useTask, useTasks } from "@/lib/api/hooks";
+import { useDashboard, useIntegrations, useSession, useTask, useTasks } from "@/lib/api/hooks";
 import type { Dashboard as DashboardData, Session, Task } from "@/lib/api/schemas";
-import { duration, gigabytes, percent, sandboxLabels, statusLabels, taskNumber } from "@/lib/format";
+import { duration, gigabytes, percent, sandboxLabels, statusLabels, taskHref, taskNumber } from "@/lib/format";
 import { QueryState } from "./shared/QueryState";
 import { TaskActions } from "./shared/TaskActions";
 
@@ -91,7 +91,12 @@ function Stats({ data, task, model }: { data: DashboardData; task?: Task; model?
         value={percent(data.successRate)}
         caption={`${data.runs} 回実行 ・ ${data.failures} 回失敗 ・ 平均実行時間 ${duration(data.averageSeconds)}`}
       />
-      <StatCard icon="dollar" label="LLM コスト(本日)" value={`$${data.llmCostUsd.toFixed(2)}`} caption={model} />
+      <StatCard
+        icon="dollar"
+        label="LLM コスト(本日)"
+        value={data.llmCostUsd === null ? "—" : `$${data.llmCostUsd.toFixed(2)}`}
+        caption={data.llmCostUsd === null ? "まだ記録していません" : model}
+      />
     </Grid>
   );
 }
@@ -120,7 +125,7 @@ function TaskDetail({ task }: { task: Task }) {
           サンドボックス: <Code>goccy/go-linux</Code>(隔離、ネットワーク遮断)
         </Text>
         <Text variant="sm">
-          <TextLink href={`/tasks/${task.id}`}>チャットで開く</TextLink>
+          <TextLink href={taskHref(task.id)}>チャットで開く</TextLink>
         </Text>
       </Stack>
       <Tabs label="タスクの詳細" items={tabs} value={tab} onChange={setTab}>
@@ -130,7 +135,7 @@ function TaskDetail({ task }: { task: Task }) {
             {diffs}
             <TaskActions
               task={task}
-              onRevise={() => router.push(`/tasks/${task.id}`)}
+              onRevise={() => router.push(taskHref(task.id))}
               reviseLabel="エージェントに再試行を依頼"
               discardLabel="サンドボックスを破棄して閉じる"
             />
@@ -165,16 +170,18 @@ function TaskDetail({ task }: { task: Task }) {
 }
 
 function Routing({ session, task }: { session: Session; task?: Task }) {
+  const github = useIntegrations().data?.find((i) => i.id === "github");
+  const connected = github?.state === "connected" ? "接続中" : "未接続";
   return (
     <Card title="連携とルーティング">
       <IntegrationRow
         icon="branch"
         name="GitHub App"
-        detail={task ? `接続中 ・ ${task.repo}${task.workBranch ? ` ・ ${task.workBranch}` : ""}` : "接続中"}
+        detail={task ? `${connected} ・ ${task.repo}${task.workBranch ? ` ・ ${task.workBranch}` : ""}` : connected}
       />
-      <IntegrationRow icon="bell" name="Slack 連携" detail={`接続中 ・ ${session.slackChannel}`} />
+      <IntegrationRow icon="bell" name="Slack 連携" detail={session.slackChannel ? `接続中 ・ ${session.slackChannel}` : "未接続"} />
       <IntegrationRow icon="bot" name="LLM エンジン" detail={session.model} />
-      <IntegrationRow icon="box" name="ホスト基盤" detail="AWS Lambda(provided.al2023)" />
+      <IntegrationRow icon="box" name="ホスト基盤" detail="AWS Lambda(ARM64)" />
       <IntegrationRow icon="shield" name="隔離" detail={`${session.sandboxImage}(CPU をエミュレーションして隔離)`} />
     </Card>
   );
@@ -192,7 +199,7 @@ function RecentTasks({ activeId }: { activeId: string | null }) {
             .map((t) => (
               <Stack key={t.id} gap={1}>
                 <Text variant="strong">
-                  <TextLink href={`/tasks/${t.id}`}>
+                  <TextLink href={taskHref(t.id)}>
                     {taskNumber(t.id)} {t.title}
                   </TextLink>
                 </Text>

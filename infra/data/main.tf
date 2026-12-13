@@ -108,3 +108,22 @@ resource "aws_sqs_queue" "tasks" {
     maxReceiveCount     = 3
   })
 }
+
+# What the function of the repository is asked to do: prepare a workspace, or
+# open a pull request.
+resource "aws_sqs_queue" "repo_dead" {
+  name                      = "${local.name}-repo-dead"
+  message_retention_seconds = 1209600
+  sqs_managed_sse_enabled   = true
+}
+
+resource "aws_sqs_queue" "repo" {
+  name = "${local.name}-repo"
+  # Longer than the function that reads it may run (10 minutes).
+  visibility_timeout_seconds = 3600
+  sqs_managed_sse_enabled    = true
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.repo_dead.arn
+    maxReceiveCount     = 3
+  })
+}

@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { accessToken } from "../auth";
+import { loadConfig } from "../config";
 import type { CreateTaskRequest, MessageRequest } from "./requests";
 import {
   dashboardSchema,
@@ -15,8 +17,6 @@ import {
   type TaskStatus,
 } from "./schemas";
 
-const baseUrl = process.env.NEXT_PUBLIC_API_BASE_URL ?? "/api";
-
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -28,9 +28,14 @@ export class ApiError extends Error {
 }
 
 async function send(path: string, method = "GET", body?: unknown): Promise<Response> {
-  const res = await fetch(baseUrl + path, {
+  const { apiBaseUrl } = await loadConfig();
+  const token = await accessToken();
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(apiBaseUrl + path, {
     method,
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!res.ok) throw new ApiError(res.status, (await res.text()) || res.statusText);
@@ -60,7 +65,9 @@ export const api = {
   task: (taskId: string) => get(taskSchema, `/tasks/${id(taskId)}`),
   // 受付は JSON ではなく、タスク ID だけを本文で返す。
   createTask: async (request: CreateTaskRequest) => (await send("/tasks", "POST", request)).text(),
-  approveTask: async (taskId: string) => void (await send(`/tasks/${id(taskId)}/approve`, "POST")),
+  // 承認するのは、画面に出した差分。別の差分に変わっていたら API が断る。
+  approveTask: async ({ taskId, patchSha256 }: { taskId: string; patchSha256: string }) =>
+    void (await send(`/tasks/${id(taskId)}/approve`, "POST", { patch_sha256: patchSha256 })),
   retryTask: async (taskId: string) => void (await send(`/tasks/${id(taskId)}/retry`, "POST")),
   discardTask: async (taskId: string) => void (await send(`/tasks/${id(taskId)}/discard`, "POST")),
   sendMessage: async (taskId: string, message: MessageRequest) =>

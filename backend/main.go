@@ -77,6 +77,11 @@ type options struct {
 	// task is the request to the agent. Empty runs the command only.
 	task string
 	llm  gollem.LLMClient
+	// seed is a patch the workspace starts with. It is part of the patch that
+	// comes out.
+	seed []byte
+	// summary receives the last answer of the model. It may be nil.
+	summary *string
 }
 
 // run writes what happens to logs and the patch to patch, and returns the exit
@@ -101,6 +106,12 @@ func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 		return 0, err
 	}
 	defer sandbox.Close()
+	// After the baseline was recorded and before the guest runs anything.
+	if len(o.seed) > 0 {
+		if err := applyPatch(ctx, o.workspace, o.seed); err != nil {
+			return 0, err
+		}
+	}
 
 	command := func(ctx context.Context) (CommandResult, error) {
 		res, err := sandbox.Run(ctx, o.command[0], o.command[1:]...)
@@ -132,6 +143,9 @@ func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 			return 0, err
 		}
 		fmt.Fprintln(logs, out.Summary)
+		if o.summary != nil {
+			*o.summary = out.Summary
+		}
 		if !out.Passed {
 			fmt.Fprintf(logs, "task failed: the tests failed %d times\n", out.Failures)
 		}

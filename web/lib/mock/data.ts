@@ -49,6 +49,8 @@ export function blankTask(
     approval: null,
     pullRequest: null,
     messages: [],
+    notice: null,
+    patchSha256: `mock-${id}`,
     sandbox: { id: `vm-${id.replace(/\D/g, "").padStart(3, "0")}`, cpuPercent: null, memoryMiB: null, memoryLimitMiB },
     ...rest,
   };

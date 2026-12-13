@@ -11,6 +11,14 @@ const (
 	statusRunning          = "running"
 	statusAwaitingApproval = "awaiting_approval"
 	statusFailed           = "failed"
+	// statusApproved is a task whose pull request is being made.
+	statusApproved  = "approved"
+	statusCompleted = "completed"
+	statusDiscarded = "discarded"
+
+	// actionPublish asks the function of the repository to open the pull
+	// request. Without it, the message asks for a workspace.
+	actionPublish = "publish"
 )
 
 // Request is a task as the intake puts it on the queue.
@@ -21,7 +29,16 @@ type Request struct {
 	UserPrompt     string         `json:"user_prompt"`
 	Status         string         `json:"status"`
 	// TimeoutMinutes is 5, 10 or 30. 0 is the default.
-	TimeoutMinutes int `json:"timeout_minutes,omitempty"`
+	TimeoutMinutes int    `json:"timeout_minutes,omitempty"`
+	Title          string `json:"title,omitempty"`
+	// Origin is the issue or pull request the user of the web UI named.
+	Origin      string `json:"origin,omitempty"`
+	AddTests    bool   `json:"add_tests,omitempty"`
+	SlackNotify bool   `json:"slack_notify,omitempty"`
+	Requester   string `json:"requester,omitempty"`
+	Action      string `json:"action,omitempty"`
+	// Revise has the worker start from the patch the task already has.
+	Revise bool `json:"revise,omitempty"`
 }
 
 // SourceMetadata is where a request came from.
@@ -42,6 +59,9 @@ type taskStore interface {
 	// Transition changes the state of a task that is in the state from, and
 	// reports whether it was.
 	Transition(ctx context.Context, id, from, to, reason string) (bool, error)
+	// Update sets attributes of a task that is in one of the states from, and
+	// reports whether it was.
+	Update(ctx context.Context, id string, from []string, set map[string]any) (bool, error)
 }
 
 type queue interface {

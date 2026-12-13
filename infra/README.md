@@ -6,9 +6,9 @@ State は S3 バケット `guardrake-tfstate-<アカウント ID>-<リージョ�
 
 | スタック | 持つもの |
 | --- | --- |
-| `foundation` | ECR、Lambda の実行ロール、AWS の outbound identity federation、Google Cloud の Workload Identity、ACM 証明書と検証用の DNS レコード |
-| `data` | DynamoDB、S3(成果物)、SQS と DLQ |
-| `app` | Lambda(受付、ワーカー)、API Gateway、`guardrake.o-ga09.com` の DNS レコード、ロググループ、ロールの権限 |
+| `foundation` | ECR、Lambda の実行ロール、AWS の outbound identity federation、Google Cloud の Workload Identity、ACM 証明書(API と画面)と検証用の DNS レコード |
+| `data` | DynamoDB、S3(成果物)、SQS(タスク、リポジトリの操作)と DLQ、Cognito のユーザープール |
+| `app` | Lambda(受付、ワーカー、画面の API、リポジトリの操作)、API Gateway、画面の S3 と CloudFront、DNS レコード、ロググループ、ロールの権限 |
 
 依存は `app` → `data` → `foundation` の向きだけです(`app` は `foundation` の出力も読みます)。下のスタックは上のスタックを参照しません。適用は `foundation`、`data`、`app` の順、削除する場合は逆順です。
 
@@ -85,16 +85,60 @@ make apply ENV=prod STACK=app
 
 同時実行の予約(既定 3)は、アカウントの Lambda 同時実行数の上限に、予約していない分が 100 以上残る必要があります。上限が小さいアカウントでは apply が失敗するので、上限の引き上げを申請してください。
 
+### 6. 画面の配置
+
+`config.json`(接続先)は `app` の apply が置きます。画面のファイルは、次の手順でアップロードします。バケット名とディストリビューション ID は `make output ENV=prod STACK=app` の `web_bucket` と `web_distribution_id` です。
+
+```sh
+cd web
+pnpm install --frozen-lockfile && pnpm build
+aws s3 sync out "s3://<web_bucket>" --delete --exclude config.json --exclude "_next/static/*" --cache-control no-cache
+aws s3 sync out/_next/static "s3://<web_bucket>/_next/static" --cache-control "public,max-age=31536000,immutable"
+aws cloudfront create-invalidation --distribution-id <web_distribution_id> --paths "/*"
+```
+
+画面は `https://app.guardrake.o-ga09.com` です。
+
+### 7. ユーザーの作成
+
+自分で登録する画面はありません。ユーザープール ID は、`make output ENV=prod STACK=data` の `user_pool.issuer` の末尾です。仮パスワードはメールで届き、初回のサインインで認証アプリ(TOTP)を登録します。
+
+```sh
+aws cognito-idp admin-create-user --user-pool-id <ID> --username <名前> \
+  --user-attributes Name=email,Value=<メールアドレス> Name=email_verified,Value=true
+aws cognito-idp admin-add-user-to-group --user-pool-id <ID> --username <名前> --group-name admin
+```
+
+| グループ | できること |
+| --- | --- |
+| `admin` | すべて |
+| `approver` | 依頼、承認、再試行、破棄 |
+| `viewer`(またはグループなし) | 閲覧 |
+
+### 8. GitHub App
+
+登録するまで、タスクは「the GitHub App is not registered」で失敗します。
+
+1. GitHub App を作る。Repository permissions は Contents と Pull requests を Read and write にする。App 自体の Webhook は使わない。
+2. 対象のリポジトリにインストールする。
+3. 秘密鍵を作り、`aws ssm put-parameter --type SecureString --name /guardrake/prod/github-app-private-key --value file://<ファイル>` で登録する。鍵を読めるのは、リポジトリを操作する関数だけです。
+4. `infra/env/prod.env` の `GITHUB_APP_ID` に App ID を書き、`app` を plan、apply する。
+
 ## 依頼の受け口
 
 | パス | 認証 | 依頼になるもの |
 | --- | --- | --- |
 | `POST /webhooks/github` | Webhook の署名 | Issue に `guardrake` ラベルを付ける。Issue に `/guardrake <依頼>` とコメントする(OWNER / MEMBER / COLLABORATOR のみ) |
 | `POST /webhooks/slack` | Slack の署名 | `@アプリ owner/repo[@branch] <依頼>` のメンション |
-| `POST /tasks` | IAM(SigV4) | `{"repo", "branch", "prompt", "timeout_minutes"}` |
+| `POST /tasks` ほか画面の API | Cognito のアクセストークン | 画面からの依頼と操作 |
 
 どれも `ALLOWED_REPOS` のリポジトリだけを受け付けます。
 
-## ワークスペース
+## タスクの流れ
 
-ワーカーは `s3://<成果物のバケット>/workspaces/<task_id>.tar.gz`(`git archive --format=tar.gz` の出力)を読みます。**これを置く処理はまだありません。** 置かれていないタスクは `failed` になります。
+1. 受付か画面の API が、リポジトリの操作の SQS に送る。
+2. リポジトリの操作の関数が、対象ブランチのコミットを `git archive` して `s3://<成果物のバケット>/workspaces/<task_id>.tar.gz` に置き、タスクの SQS に送る。
+3. ワーカーが実行し、差分とログを `artifacts/<task_id>/` に置いて承認待ちにする。
+4. 画面で承認すると、同じ関数が差分を検査し、`agent/task-<番号>` に push して Pull Request を作る。
+
+差分は、表示したもののハッシュと一致する場合だけ承認できます。`.github/workflows/`、シークレットらしいファイル、リンク、サブモジュール、バイナリ、禁止したパスを含む差分は拒否します。

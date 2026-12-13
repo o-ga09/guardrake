@@ -104,7 +104,7 @@ export function Composer({
         </button>
       </div>
       <p className={cx("text-caption", permission === "bypass" ? "text-danger-text" : "text-text-muted")}>
-        {permissions[permission].description}。どの権限でも、PR の作成には承認が必要です。
+        {permissions[permission].description}。どの権限でも、PR の作成には承認が必要です。権限レベルは、まだ実行に反映されません。
       </p>
     </form>
   );

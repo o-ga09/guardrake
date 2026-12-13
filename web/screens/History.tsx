@@ -16,7 +16,7 @@ import { Tabs } from "@/components/ui/Tabs";
 import { Code, Text, TextLink } from "@/components/ui/Text";
 import { useSession, useTasks } from "@/lib/api/hooks";
 import { taskStatusSchema, type TaskList } from "@/lib/api/schemas";
-import { dateTime, duration, percent, taskNumber } from "@/lib/format";
+import { dateTime, duration, percent, taskHref, taskNumber } from "@/lib/format";
 import { QueryState } from "./shared/QueryState";
 import { useTimezone } from "./shared/useTimezone";
 
@@ -119,7 +119,7 @@ function Results({ list, onPage }: { list: TaskList; onPage: (page: number) => v
           id: t.id,
           cells: [
             <Stack key="title" gap={1}>
-              <TextLink href={`/tasks/${t.id}`}>
+              <TextLink href={taskHref(t.id)}>
                 {taskNumber(t.id)} {t.title}
               </TextLink>
               {t.note && (

@@ -4,28 +4,26 @@ guardrake の管理画面(Next.js App Router)。画面の仕様は [docs/spec/sc
 
 ```sh
 pnpm install
-pnpm dev        # http://localhost:3000
+pnpm dev        # http://localhost:3000(モックの API、サインインなし)
 pnpm test
 pnpm lint
 pnpm typecheck
-pnpm build
+pnpm build      # out/ に静的ファイルを書き出す
 ```
 
-## API
+## 開発と本番の違い
 
-画面用の API はまだバックエンドにないので、`app/api/` のモックで動きます。データはメモリ上にあり、サーバーを再起動すると元に戻ります。
-
-別の API を使うときは `NEXT_PUBLIC_API_BASE_URL` を指定します(既定は `/api`)。今の受付(`backend/ingest.go`)にあるのは `POST /tasks` だけで、IAM の署名が必要なため、ブラウザから直接は呼べません。
-
-| メソッドとパス | 内容 | バックエンド |
+| | 開発(`pnpm dev`) | 本番(`pnpm build`) |
 | --- | --- | --- |
-| `POST /tasks` | タスクの受付。202 でタスク ID を本文に返す | あり(`title`、`origin`、`run_tests`、`slack_notify` は読まない) |
-| `GET /tasks`、`GET /tasks/{id}` | 一覧と詳細 | なし |
-| `POST /tasks/{id}/approve`、`retry`、`discard`、`messages` | 承認と操作 | なし |
-| `GET /session`、`/dashboard`、`/integrations` | 表示用の情報 | なし |
-| `GET`・`PUT /sandbox`、`/security`、`/settings` | 設定 | なし |
+| API | `app/api/**/route.mock.ts` のモック(メモリ上) | `backend/api.go`(DynamoDB と S3) |
+| サインイン | なし | Cognito(認可コードフローと PKCE) |
+| 接続先の指定 | `/api` 固定 | 配信先の `/config.json`(Terraform が置く) |
 
-応答の形は `lib/api/schemas.ts`(Zod)が定義します。
+`next.config.ts` が開発のときだけ `mock.ts` をページの拡張子に足すので、モックは本番のビルドに入りません。
+
+応答の形は `lib/api/schemas.ts`(Zod)が定義します。バックエンドとモックの両方がこの形に合わせます。配置の手順は [infra/README.md](../infra/README.md) にあります。
+
+静的な書き出しのため、タスクの画面は `/tasks/detail?id=task_1` です。
 
 ## 構成
 
@@ -35,6 +33,7 @@ pnpm build
 | `screens/` | 画面。`components/` を組み合わせる |
 | `components/` | 見た目を持つ部品 |
 | `lib/api/` | fetch のクライアントと TanStack Query のフック |
+| `lib/auth.ts`、`lib/config.ts` | サインインと接続先 |
 | `design/tokens.json` | デザインシステムのトークンの写し(版 `1797085337-b04b`) |
 
 ## 規約

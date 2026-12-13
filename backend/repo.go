@@ -1,0 +1,246 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-lambda-go/events"
+)
+
+// repoWorker is the only function that holds the credential of the
+// repositories. It puts workspaces where the worker reads them, and makes pull
+// requests of approved patches. It runs nothing of a repository.
+type repoWorker struct {
+	store appStore
+	blobs blobs
+	tasks queue
+	repos []string
+	host  codeHost
+}
+
+func (w *repoWorker) handle(ctx context.Context, e events.SQSEvent) (events.SQSEventResponse, error) {
+	var res events.SQSEventResponse
+	for _, m := range e.Records {
+		var r Request
+		err := json.Unmarshal([]byte(m.Body), &r)
+		if err == nil {
+			if r.Action == actionPublish {
+				err = w.publish(ctx, r.TaskID)
+			} else {
+				err = w.prepare(ctx, r)
+			}
+		}
+		if err != nil {
+			slog.Error("message", "id", m.MessageId, "error", err)
+			res.BatchItemFailures = append(res.BatchItemFailures, events.SQSBatchItemFailure{ItemIdentifier: m.MessageId})
+		}
+	}
+	return res, nil
+}
+
+// prepare puts the tree of the task's commit in the bucket and hands the task
+// to the worker. A failure of the repository fails the task; only a failure to
+// say so has the message delivered again.
+func (w *repoWorker) prepare(ctx context.Context, r Request) error {
+	task, ok, err := w.store.Get(ctx, r.TaskID)
+	if err != nil || !ok || task.Status != statusQueued {
+		return err
+	}
+	if err := w.workspace(ctx, task); err != nil {
+		_, updateErr := w.store.Transition(ctx, task.id(), statusQueued, statusFailed, err.Error())
+		return updateErr
+	}
+	body, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return w.tasks.Send(ctx, string(body))
+}
+
+// fetch makes dir a repository that holds one commit of the remote, and returns
+// the commit.
+func (w *repoWorker) fetch(ctx context.Context, g git, repo, ref string) (string, error) {
+	if !slices.Contains(w.repos, repo) {
+		return "", errors.New("the repository is not allowed: " + repo)
+	}
+	if _, err := g.run(ctx, nil, "init", "--quiet"); err != nil {
+		return "", err
+	}
+	if _, err := g.run(ctx, nil, "fetch", "--quiet", "--depth=1", "--no-tags", w.host.Remote(repo), ref); err != nil {
+		return "", err
+	}
+	sha, err := g.run(ctx, nil, "rev-parse", "FETCH_HEAD")
+	return strings.TrimSpace(string(sha)), err
+}
+
+func (w *repoWorker) workspace(ctx context.Context, task taskRecord) error {
+	if !validBranch(task.Branch) {
+		return errors.New("not a branch: " + task.Branch)
+	}
+	token, err := w.host.Token(ctx, task.Repo, false)
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "guardrake-repo-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	g := git{dir: filepath.Join(dir, "git"), env: basicAuth(token)}
+	if err := os.Mkdir(g.dir, 0o700); err != nil {
+		return err
+	}
+	// A retry works on the commit the task started from, so that its patch
+	// still applies.
+	ref := task.BaseSHA
+	if ref == "" {
+		ref = "refs/heads/" + task.Branch
+	}
+	sha, err := w.fetch(ctx, g, task.Repo, ref)
+	if err != nil {
+		return err
+	}
+	archive := filepath.Join(dir, "workspace.tar.gz")
+	if _, err := g.run(ctx, nil, "archive", "--format=tar.gz", "--output="+archive, sha); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(archive)
+	if err != nil {
+		return err
+	}
+	if err := w.blobs.Put(ctx, "workspaces/"+task.id()+".tar.gz", data); err != nil {
+		return err
+	}
+	_, err = w.store.Update(ctx, task.id(), []string{statusQueued}, map[string]any{"base_sha": sha})
+	return err
+}
+
+// rejected is a patch that may not become a pull request, however often it is
+// tried.
+type rejected struct{ error }
+
+// publish opens the pull request of an approved task. It may run again for the
+// same task: it looks for the pull request first, and makes the same commit.
+func (w *repoWorker) publish(ctx context.Context, id string) error {
+	task, ok, err := w.store.Get(ctx, id)
+	if err != nil || !ok || task.Status != statusApproved {
+		return err
+	}
+	pr, err := w.pullRequest(ctx, task)
+	to, reason, result := statusCompleted, "", "done"
+	set := map[string]any{}
+	switch {
+	case errors.As(err, &rejected{}):
+		to, reason, result = statusFailed, err.Error(), "blocked"
+	case err != nil:
+		// The approval can be given again.
+		to, reason, result = statusAwaitingApproval, err.Error(), "failed"
+		set["approved_by"], set["approved_at"] = "", 0
+	default:
+		set["pr_number"], set["pr_url"] = pr.Number, pr.URL
+	}
+	set["status"], set["reason"] = to, reason
+	if _, err := w.store.Update(ctx, id, []string{statusApproved}, set); err != nil {
+		return err
+	}
+	return w.store.Audit(ctx, auditEntry{Action: "PR を作成", Target: "#" + task.number(), Actor: task.ApprovedBy, Result: result})
+}
+
+func (w *repoWorker) pullRequest(ctx context.Context, task taskRecord) (*pullRequest, error) {
+	token, err := w.host.Token(ctx, task.Repo, true)
+	if err != nil {
+		return nil, err
+	}
+	head := "agent/task-" + task.number()
+	if pr, err := w.host.FindPullRequest(ctx, token, task.Repo, head); err != nil || pr != nil {
+		return pr, err
+	}
+	patch, err := read(ctx, w.blobs, "artifacts/"+task.id()+"/patch.diff")
+	if err != nil {
+		return nil, fmt.Errorf("get the patch: %w", err)
+	}
+	if digest(patch) != task.PatchSHA256 {
+		return nil, rejected{errors.New("the patch is not the one that was approved")}
+	}
+	security := defaultSecuritySettings()
+	if err := w.store.Setting(ctx, settingSecurity, &security); err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "guardrake-repo-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	g := git{dir: dir, env: basicAuth(token)}
+	if _, err := w.fetch(ctx, g, task.Repo, task.BaseSHA); err != nil {
+		return nil, err
+	}
+	if _, err := g.run(ctx, nil, "checkout", "--quiet", "--detach", "FETCH_HEAD"); err != nil {
+		return nil, err
+	}
+	if _, err := g.run(ctx, patch, "apply", "--index", "--whitespace=nowarn"); err != nil {
+		return nil, rejected{err}
+	}
+	if err := inspect(ctx, g, security); err != nil {
+		return nil, err
+	}
+	// A fixed author and time give the same commit when this runs again.
+	date := time.Unix(task.ApprovedAt, 0).UTC().Format(time.RFC3339)
+	g.env = append(g.env,
+		"GIT_AUTHOR_NAME=guardrake", "GIT_AUTHOR_EMAIL=guardrake@users.noreply.github.com", "GIT_AUTHOR_DATE="+date,
+		"GIT_COMMITTER_NAME=guardrake", "GIT_COMMITTER_EMAIL=guardrake@users.noreply.github.com", "GIT_COMMITTER_DATE="+date,
+	)
+	if _, err := g.run(ctx, nil, "commit", "--quiet", "--no-gpg-sign", "-m", task.title()); err != nil {
+		return nil, err
+	}
+	if _, err := g.run(ctx, nil, "push", "--quiet", w.host.Remote(task.Repo), "HEAD:refs/heads/"+head); err != nil {
+		return nil, err
+	}
+	body := fmt.Sprintf("guardrake のタスク #%s を %s が承認しました。\n\n## 依頼\n\n%s", task.number(), task.ApprovedBy, task.UserPrompt)
+	if task.IssueNumber > 0 {
+		body += fmt.Sprintf("\n\nRefs #%d", task.IssueNumber)
+	}
+	return w.host.OpenPullRequest(ctx, token, task.Repo, head, task.Branch, task.title(), body)
+}
+
+// inspect looks at what is staged, as git itself sees it, and refuses what a
+// person cannot review or what must not be changed.
+func inspect(ctx context.Context, g git, security securitySettings) error {
+	// Each entry is ":<old mode> <new mode> <old> <new> <status>\0<path>\0".
+	raw, err := g.run(ctx, nil, "diff", "--cached", "--raw", "--no-renames", "-z")
+	if err != nil {
+		return err
+	}
+	fields := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
+	if len(fields) < 2 {
+		return rejected{errors.New("the patch changes nothing")}
+	}
+	for i := 0; i+1 < len(fields); i += 2 {
+		modes, name := strings.Fields(fields[i]), fields[i+1]
+		if mode := modes[1]; mode == "120000" || mode == "160000" {
+			return rejected{errors.New("a link or a submodule may not be added: " + name)}
+		}
+		if err := security.checkPath(name); err != nil {
+			return rejected{err}
+		}
+	}
+	// git counts no lines, only "-", for a binary file.
+	numbers, err := g.run(ctx, nil, "diff", "--cached", "--numstat", "--no-renames", "-z")
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(string(numbers), "\x00") {
+		if strings.HasPrefix(line, "-\t") {
+			return rejected{errors.New("a binary file cannot be reviewed")}
+		}
+	}
+	return nil
+}

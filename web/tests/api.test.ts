@@ -2,7 +2,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "@/lib/api/client";
 import { pathsSchema } from "@/lib/paths";
-import { dateTime, duration } from "@/lib/format";
+import { dateTime, duration, taskHref } from "@/lib/format";
+import { returnPath } from "@/lib/auth";
+import { createTaskSchema } from "@/lib/api/requests";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -28,6 +30,13 @@ describe("API クライアント", () => {
     await expect(api.dashboard()).rejects.toThrow();
   });
 
+  it("承認は表示した差分を指定する", async () => {
+    const fetch = stub(new Response(null, { status: 204 }));
+    await api.approveTask({ taskId: "task_1", patchSha256: "abc" });
+    expect(fetch.mock.calls[0][0]).toBe("/api/tasks/task_1/approve");
+    expect(fetch.mock.calls[0][1].body).toBe('{"patch_sha256":"abc"}');
+  });
+
   it("空の条件はクエリに含めない", async () => {
     const fetch = stub(new Response("", { status: 500 }));
     await expect(api.tasks({ q: "", repo: "a/b", page: 2 })).rejects.toThrow();
@@ -42,6 +51,23 @@ describe("表示の形式", () => {
     expect(dateTime("2026-12-13T09:42:00+09:00", now)).toBe("今日 09:42");
     expect(dateTime("2026-12-12T17:05:00+09:00", now)).toBe("昨日 17:05");
     expect(dateTime("2026-12-10T16:40:00+09:00", now)).toBe("12/10 16:40");
+  });
+
+  it("タスクの画面は ID をクエリで渡す", () => {
+    expect(taskHref("task_1")).toBe("/tasks/detail?id=task_1");
+  });
+
+  it("サインイン後の戻り先は、このサイトの中に限る", () => {
+    expect(returnPath("/tasks?page=2")).toBe("/tasks?page=2");
+    for (const state of ["//evil.example", "/\\evil.example", "https://evil.example", undefined]) {
+      expect(returnPath(state)).toBe("/");
+    }
+  });
+
+  it("git がオプションや範囲と読むブランチ名は受け付けない", () => {
+    const branch = createTaskSchema.shape.branch;
+    expect(branch.safeParse("release/v1.2").success).toBe(true);
+    for (const name of ["-x", "a..b", "a/", "a b"]) expect(branch.safeParse(name).success).toBe(false);
   });
 
   it("パスの入力はリポジトリの外を指せない", () => {

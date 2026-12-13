@@ -91,7 +91,7 @@ function SettingsForm({ data }: { data: Data }) {
           />
           <KeyValue items={[{ label: "ホストのリージョン", value: <Code>{data.region}</Code> }]} />
         </Card>
-        <Card title="通知" description="通知先は Slack です。">
+        <Card title="通知" description="保存するだけで、通知はまだ送りません。">
           {notifications.map((n) => (
             <SettingRow key={n.name} title={n.title} description={n.description}>
               <Switch
@@ -115,7 +115,7 @@ function SettingsForm({ data }: { data: Data }) {
         />
       </Card>
 
-      <Card title="データの保持" description="保持期間を過ぎたログは削除します。">
+      <Card title="データの保持" description="実行ログは 3 日で削除します。ここの設定はまだ反映されません。">
         <SettingRow title="実行ログの保持期間">
           <Select
             label="実行ログの保持期間"

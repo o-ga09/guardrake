@@ -76,3 +76,15 @@ resource "google_project_iam_member" "worker_vertex" {
   role    = "roles/aiplatform.user"
   member  = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.this.name}/subject/${aws_iam_role.worker.arn}"
 }
+
+# The function of the web API, which holds no credential of a repository, and the
+# function that holds it. Neither runs what a model writes.
+resource "aws_iam_role" "api" {
+  name               = "guardrake-${var.env}-api"
+  assume_role_policy = local.assume_lambda
+}
+
+resource "aws_iam_role" "repo" {
+  name               = "guardrake-${var.env}-repo"
+  assume_role_policy = local.assume_lambda
+}

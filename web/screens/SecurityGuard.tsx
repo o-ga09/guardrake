@@ -39,6 +39,7 @@ const locked = [
   { title: "外部ネットワークの遮断", description: "サンドボックスから外部への通信を、すべて拒否します。" },
   { title: "認証情報の隔離", description: "AWS 認証情報とシークレットは、サンドボックスに渡しません。" },
   { title: "PR 作成前の人間の承認", description: "承認するまで Pull Request を作成しません。" },
+  { title: "保護ブランチへの直接 push を禁止", description: "変更は agent/ ブランチに push し、PR 経由でのみ反映します。" },
 ];
 
 const results = {
@@ -52,7 +53,7 @@ function Guards({ data }: { data: Security }) {
   const [editing, setEditing] = useState(false);
   const timezone = useTimezone();
   const { settings } = data;
-  const toggle = (name: "maskLogs" | "restrictPaths" | "protectBranches") => (value: boolean) =>
+  const toggle = (name: "maskLogs" | "restrictPaths") => (value: boolean) =>
     save.mutate({ ...settings, [name]: value });
 
   return (
@@ -70,15 +71,12 @@ function Guards({ data }: { data: Security }) {
           </SettingRow>
           <SettingRow
             title="変更できるパスの制限"
-            description={`許可: ${settings.allowedPaths.join("、") || "なし"} / 禁止: ${settings.deniedPaths.join("、") || "なし"}`}
+            description={`許可: ${settings.allowedPaths.join("、") || "すべて"} / 禁止: ${settings.deniedPaths.join("、") || "なし"}`}
           >
             <Button small onClick={() => setEditing(true)}>
               パスを編集
             </Button>
             <Switch label="変更できるパスの制限" checked={settings.restrictPaths} onChange={toggle("restrictPaths")} />
-          </SettingRow>
-          <SettingRow title="保護ブランチへの直接 push を禁止" description="main と release/* には、PR 経由でのみ反映します。">
-            <Switch label="保護ブランチへの直接 push を禁止" checked={settings.protectBranches} onChange={toggle("protectBranches")} />
           </SettingRow>
         </div>
       </Card>

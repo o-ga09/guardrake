@@ -34,6 +34,9 @@ export function duration(seconds: number | null): string {
 
 export const percent = (rate: number | null) => (rate === null ? "—" : `${(rate * 100).toFixed(1)}%`);
 
+// 静的な書き出しでは ID ごとのページを作れないので、クエリで渡す。
+export const taskHref = (id: string) => `/tasks/detail?id=${encodeURIComponent(id)}`;
+
 export const gigabytes = (mib: number | null) => (mib === null ? "—" : (mib / 1024).toFixed(1));
 
 function parts(iso: string, timeZone: string) {

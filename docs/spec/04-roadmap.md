@@ -1,6 +1,6 @@
 # 開発の段階
 
-段階 3 のコードまで実装した。AWS にはまだ適用していない。次は未確認。
+段階 4 のうち、差分の検査と画面からの承認、PR の作成までのコードを実装した。AWS にはまだ適用していない。次は未確認。
 
 - Lambda 上の起動
 - 実際の Gemini の呼び出し(モデルを差し替えたテストだけで確かめた)
@@ -8,7 +8,6 @@
 
 段階 3 で次が残った。
 
-- ワークスペースを S3 に置く処理(GitHub の認証情報を持つ側。[バックエンド仕様](03-backend.md#信頼の境界)の未確定の案)
 - PR のコメントからの依頼(Webhook の内容にブランチ名がない)
 
 Google Cloud への OIDC(Workload Identity Federation)の認証は段階 3 で定義した(`infra/foundation`)。手元で動かすときはアプリケーションのデフォルト認証情報を使う。
@@ -17,7 +16,7 @@ Google Cloud への OIDC(Workload Identity Federation)の認証は段階 3 で�
 
 ```
 backend/   # Go。直下にフラットに置き、pkg/ や internal/ は作らない
-web/       # Next.js(画面。API はモック)
+web/       # Next.js(画面。モックは開発サーバーだけ)
 infra/     # Terraform(foundation、data、app)
 docs/
 ```
