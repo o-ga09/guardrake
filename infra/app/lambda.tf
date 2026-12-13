@@ -1,10 +1,15 @@
+locals {
+  # Where `claude setup-token` of the web UI leaves the token.
+  claude_token_parameter = "/guardrake/${var.env}/claude-token"
+}
+
 data "aws_ecr_image" "backend" {
   repository_name = local.foundation.ecr_repository_name
   image_tag       = var.image_tag
 }
 
 resource "aws_cloudwatch_log_group" "function" {
-  for_each          = toset(["ingest", "worker", "api", "repo"])
+  for_each          = toset(["ingest", "worker", "api", "repo", "login"])
   name              = "/aws/lambda/${local.name}-${each.key}"
   retention_in_days = 7
 }
@@ -42,7 +47,8 @@ resource "aws_iam_role_policy" "ingest" {
   })
 }
 
-# No GitHub credential and no parameter: the worker runs what the model writes.
+# No GitHub credential: the worker runs what the models write. The one parameter
+# is the token of Claude, which Claude Code in the sandbox needs.
 resource "aws_iam_role_policy" "worker" {
   name = "app"
   role = local.foundation.worker_role.name
@@ -56,8 +62,13 @@ resource "aws_iam_role_policy" "worker" {
       },
       {
         Effect   = "Allow"
-        Action   = "dynamodb:UpdateItem"
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
         Resource = local.data.table.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = "${local.parameters}/claude-token"
       },
       {
         Effect   = "Allow"
@@ -142,6 +153,10 @@ resource "aws_lambda_function" "worker" {
       MODEL_ID       = var.model_id
       MODEL_LOCATION = var.model_location
       GUEST_IMAGE    = var.guest_image
+      # Claude Code, in the image of the function.
+      CLAUDE_DIR             = "/opt/claude"
+      CLAUDE_MODEL           = var.claude_model
+      CLAUDE_TOKEN_PARAMETER = local.claude_token_parameter
     }
   }
   depends_on = [aws_iam_role_policy.worker, aws_cloudwatch_log_group.function]
@@ -191,6 +206,17 @@ resource "aws_iam_role_policy" "api" {
         Effect   = "Allow"
         Action   = "sqs:SendMessage"
         Resource = local.data.repo_queue.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "lambda:InvokeFunction"
+        Resource = aws_lambda_function.login.arn
+      },
+      {
+        # Logging out. The token is never read here.
+        Effect   = "Allow"
+        Action   = "ssm:DeleteParameter"
+        Resource = "${local.parameters}/claude-token"
       },
     ]
   })
@@ -262,6 +288,9 @@ resource "aws_lambda_function" "api" {
       MODEL_LOCATION = var.model_location
       GUEST_IMAGE    = var.guest_image
       GITHUB_APP_ID  = var.github_app_id
+
+      LOGIN_FUNCTION         = aws_lambda_function.login.function_name
+      CLAUDE_TOKEN_PARAMETER = local.claude_token_parameter
     }
   }
   depends_on = [aws_iam_role_policy.api, aws_cloudwatch_log_group.function]
@@ -297,4 +326,57 @@ resource "aws_lambda_event_source_mapping" "repo" {
   function_name           = aws_lambda_function.repo.arn
   batch_size              = 1
   function_response_types = ["ReportBatchItemFailures"]
+}
+
+resource "aws_iam_role_policy" "login" {
+  name = "app"
+  role = local.foundation.login_role.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.function["login"].arn}:*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]
+        Resource = local.data.table.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "ssm:PutParameter"
+        Resource = "${local.parameters}/claude-token"
+      },
+    ]
+  })
+}
+
+# Runs `claude setup-token` in a guest while the user authorizes in a browser.
+resource "aws_lambda_function" "login" {
+  function_name = "${local.name}-login"
+  role          = local.foundation.login_role.arn
+  package_type  = "Image"
+  image_uri     = data.aws_ecr_image.backend.image_uri
+  architectures = ["arm64"]
+  # The guest takes 2 GiB of it.
+  memory_size = 4096
+  timeout     = 720
+  environment {
+    variables = {
+      GUARDRAKE_ROLE         = "login"
+      TABLE_NAME             = local.data.table.name
+      GUEST_IMAGE            = var.guest_image
+      CLAUDE_DIR             = "/opt/claude"
+      CLAUDE_TOKEN_PARAMETER = local.claude_token_parameter
+    }
+  }
+  depends_on = [aws_iam_role_policy.login, aws_cloudwatch_log_group.function]
+}
+
+# A login that failed is started again by the user, not by Lambda.
+resource "aws_lambda_function_event_invoke_config" "login" {
+  function_name          = aws_lambda_function.login.function_name
+  maximum_retry_attempts = 0
 }

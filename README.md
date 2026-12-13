@@ -20,16 +20,17 @@ go run . -workspace /tmp/sample -timeout 15m
 cd backend
 go test ./...                            # 仮想マシンを使わないテスト
 GUARDRAKE_SANDBOX_TEST=1 go test ./...  # 仮想マシンを起動するテストも実行
+GUARDRAKE_CLAUDE_DIR=<ディレクトリ> go test ./...  # Claude Code を起動するテストも実行
 ```
 
 ## エージェントに依頼する
 
-Vertex AI の Gemini を呼び出せる Google Cloud プロジェクトと、アプリケーションのデフォルト認証情報(`gcloud auth application-default login`)が必要です。ワークスペースのコードは Vertex AI に送られ、直接書き換わります。
+Vertex AI の Gemini を呼び出せる Google Cloud プロジェクトと、アプリケーションのデフォルト認証情報(`gcloud auth application-default login`)が必要です。コードの変更は、サンドボックス内の Claude Code が行います。`claude setup-token` で取得したトークンを `CLAUDE_CODE_OAUTH_TOKEN` に設定し、linux/arm64(musl)版の CLI を置いたディレクトリ(`bin/claude` と、`lib/` に `libgcc_s.so.1` と `libstdc++.so.6`)を `-claude` で指定します。ワークスペースのコードは Vertex AI と Claude に送られ、直接書き換わります。
 
 ```sh
 cp -r backend/testdata/sample /tmp/sample
 cd backend
-go run . -workspace /tmp/sample -project <プロジェクト ID> -timeout 30m \
+go run . -workspace /tmp/sample -project <プロジェクト ID> -claude <ディレクトリ> -timeout 30m \
   -task "Offset が page 0 以下でも 0 を返すようにして、テストを足してください。"
 ```
 

@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/StatusBadge";
 import { Text } from "@/components/ui/Text";
 import { useIntegrations } from "@/lib/api/hooks";
 import type { Integrations as Data } from "@/lib/api/schemas";
+import { ClaudeLogin } from "./shared/ClaudeLogin";
 import { QueryState } from "./shared/QueryState";
 
 const states: Record<Data[number]["state"], { label: string; tone: "success" | "neutral" }> = {
@@ -22,8 +23,9 @@ export function Integrations() {
   const integrations = useIntegrations();
   return (
     <AppShell title="連携" description="コードの取得、通知、LLM、実行基盤の接続先を管理します。" breadcrumb="連携">
+      <ClaudeLogin />
       <Text variant="sm" tone="muted" block>
-        接続先の設定と追加の画面は、まだ使えません。
+        ほかの接続先の設定と追加の画面は、まだ使えません。
       </Text>
       <QueryState query={integrations}>
         {(data) => (

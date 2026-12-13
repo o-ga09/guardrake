@@ -54,3 +54,7 @@ output "web_certificate_arn" {
 output "web_domain_name" {
   value = var.web_domain_name
 }
+
+output "login_role" {
+  value = { name = aws_iam_role.login.name, arn = aws_iam_role.login.arn }
+}

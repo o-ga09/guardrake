@@ -164,6 +164,8 @@ export const defaultSecurity: SecuritySettings = {
   protectBranches: true,
   allowedPaths: ["handlers/**", "**/*_test.go"],
   deniedPaths: [".github/**"],
+  webSearch: false,
+  fetchDomains: [],
 };
 
 export const defaultPreferences: Preferences = {

@@ -141,12 +141,24 @@ export const integrationsSchema = z.array(
 );
 export type Integrations = z.infer<typeof integrationsSchema>;
 
+/** Claude のログイン。backend/login.go の loginState。トークンは含まない。 */
+export const claudeAccountSchema = z.object({
+  status: z.enum(["logged_out", "starting", "waiting_code", "verifying", "done", "failed"]),
+  url: z.string(),
+  error: z.string(),
+  loggedIn: z.boolean(),
+  loggedInAt: z.string(),
+});
+export type ClaudeAccount = z.infer<typeof claudeAccountSchema>;
+
 export const securitySettingsSchema = z.object({
   maskLogs: z.boolean(),
   restrictPaths: z.boolean(),
   protectBranches: z.boolean(),
   allowedPaths: z.array(z.string()),
   deniedPaths: z.array(z.string()),
+  webSearch: z.boolean(),
+  fetchDomains: z.array(z.string()),
 });
 export type SecuritySettings = z.infer<typeof securitySettingsSchema>;
 

@@ -30,6 +30,7 @@ func main() {
 	workspace := flag.String("workspace", "", "exported tree to work on, without .git (required)")
 	image := flag.String("image", "golang:1.27-alpine", "guest image")
 	timeout := flag.Duration("timeout", 10*time.Minute, "limit of the command, or of the whole task")
+	claudeDir := flag.String("claude", "", "directory with bin/claude and lib/ for linux/arm64 musl (required with -task, with CLAUDE_CODE_OAUTH_TOKEN)")
 	jit := flag.Bool("jit", false, "compile the guest's hot code to native code")
 	task := flag.String("task", "", "request to the agent; the command is then what tests its changes")
 	project := flag.String("project", os.Getenv("GOOGLE_CLOUD_PROJECT"), "Google Cloud project of the model (required with -task)")
@@ -47,7 +48,11 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	var llm gollem.LLMClient
+	claude := claudeConfig{Dir: *claudeDir, Token: os.Getenv("CLAUDE_CODE_OAUTH_TOKEN")}
 	if *task != "" {
+		if claude.Dir == "" || claude.Token == "" {
+			log.Fatal("-claude and CLAUDE_CODE_OAUTH_TOKEN are required with -task")
+		}
 		if *project == "" {
 			log.Fatal("-project or GOOGLE_CLOUD_PROJECT is required with -task")
 		}
@@ -60,7 +65,7 @@ func main() {
 	}
 	code, err := run(ctx, options{
 		workspace: *workspace, image: *image, jit: *jit, timeout: *timeout,
-		command: command, task: *task, llm: llm,
+		command: command, task: *task, llm: llm, claude: claude,
 	}, os.Stdout, os.Stderr)
 	if err != nil {
 		log.Fatal(err)
@@ -77,6 +82,8 @@ type options struct {
 	// task is the request to the agent. Empty runs the command only.
 	task string
 	llm  gollem.LLMClient
+	// claude is how Claude Code, which makes the changes of a task, is run.
+	claude claudeConfig
 	// seed is a patch the workspace starts with. It is part of the patch that
 	// comes out.
 	seed []byte
@@ -101,7 +108,8 @@ func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 	}
 	defer image.Close()
 
-	sandbox, err := StartSandbox(ctx, SandboxConfig{Image: image, Workspace: o.workspace, ModCache: modCache, JIT: o.jit})
+	config := SandboxConfig{Image: image, Workspace: o.workspace, ModCache: modCache, JIT: o.jit}
+	sandbox, err := StartSandbox(ctx, config)
 	if err != nil {
 		return 0, err
 	}
@@ -133,11 +141,31 @@ func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 		}
 		code = res.ExitCode
 	} else {
+		logger := slog.New(slog.NewTextHandler(logs, nil))
+		// Booted when the model first asks for a change.
+		var claude *claudeGuest
+		stopClaude := func() error {
+			if claude == nil {
+				return nil
+			}
+			g := claude
+			claude = nil
+			return g.Close()
+		}
+		defer stopClaude()
 		out, err := Orchestrate(limited, o.llm, Task{
+			Code: func(ctx context.Context, instruction string) (answer string, err error) {
+				if claude == nil {
+					if claude, err = startClaude(ctx, config, o.claude, logger); err != nil {
+						return "", err
+					}
+				}
+				return claude.Code(ctx, instruction)
+			},
 			Prompt:    o.task,
 			Workspace: o.workspace,
 			Test:      command,
-			Logger:    slog.New(slog.NewTextHandler(logs, nil)),
+			Logger:    logger,
 		})
 		if err != nil {
 			return 0, err
@@ -150,6 +178,10 @@ func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 			fmt.Fprintf(logs, "task failed: the tests failed %d times\n", out.Failures)
 		}
 		code = out.Test.ExitCode
+		// Nothing may change the workspace while the patch is taken.
+		if err := stopClaude(); err != nil {
+			return 0, err
+		}
 	}
 
 	diff, err := sandbox.Diff(ctx)

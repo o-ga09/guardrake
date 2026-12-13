@@ -1,6 +1,6 @@
 // モックの API(handlers.ts)が持つ状態。
 import type { CreateTaskRequest, MessageRequest } from "../api/requests";
-import type { Security, Task, TaskList, TaskStatus } from "../api/schemas";
+import type { ClaudeAccount, Security, Task, TaskList, TaskStatus } from "../api/schemas";
 import { at, blankTask, defaultPreferences, defaultSandbox, defaultSecurity, repositories, seedTasks } from "./data";
 
 export class MockError extends Error {
@@ -34,6 +34,9 @@ export function createStore(now: () => number = Date.now) {
   const iso = () => new Date(now()).toISOString();
   const record = (action: string, target: string) =>
     audit.unshift({ id: `a${audit.length + 1}`, at: iso(), action, target, actor: "Dev Admin", result: "done" });
+
+  let login: ClaudeAccount = { status: "logged_out", url: "", error: "", loggedIn: false, loggedInAt: "" };
+  let loginStarted = 0;
 
   /** 受付から 3 秒で稼働中、12 秒で承認待ちにする。 */
   function advance() {
@@ -127,6 +130,29 @@ export function createStore(now: () => number = Date.now) {
         perPage,
         stats: { awaiting: tasks.filter((t) => t.status === "awaiting_approval").length, successRate, averageSeconds },
       };
+    },
+
+    claude(): ClaudeAccount {
+      if (login.status === "starting" && now() - loginStarted >= 2_000) {
+        login = { ...login, status: "waiting_code", url: "https://claude.ai/oauth/authorize?mock" };
+      }
+      return login;
+    },
+
+    startClaudeLogin(): void {
+      loginStarted = now();
+      login = { ...login, status: "starting", url: "", error: "" };
+      record("Claude のログインを開始", "claude");
+    },
+
+    sendClaudeCode(): void {
+      if (login.status !== "waiting_code") throw new MockError(409, "今の状態ではこの操作はできません");
+      login = { status: "done", url: "", error: "", loggedIn: true, loggedInAt: iso() };
+    },
+
+    logoutClaude(): void {
+      login = { status: "logged_out", url: "", error: "", loggedIn: false, loggedInAt: "" };
+      record("Claude からログアウト", "claude");
     },
 
     create(request: CreateTaskRequest): string {

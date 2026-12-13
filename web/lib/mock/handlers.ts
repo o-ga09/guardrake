@@ -126,6 +126,11 @@ export function createHandlers(store: Store = createStore()) {
         store.settings.preferences = preferencesSchema.parse(await request.json());
       }),
     ),
+    // ログインは 2 秒で認可ページの URL が出て、どのコードでも成功する。
+    http.get("*/api/claude", () => respond(() => store.claude())),
+    http.post("*/api/claude/login", () => respond(() => store.startClaudeLogin())),
+    http.post("*/api/claude/code", () => respond(() => store.sendClaudeCode())),
+    http.post("*/api/claude/logout", () => respond(() => store.logoutClaude())),
     http.get("*/api/integrations", () =>
       respond(() => [
         {

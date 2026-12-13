@@ -74,3 +74,9 @@ variable "github_app_id" {
   description = "ID of the GitHub App. Empty until it is registered; tasks then fail with a message that says so."
   default     = ""
 }
+
+variable "claude_model" {
+  type        = string
+  description = "Model of Claude Code. Empty is the default of the account."
+  default     = ""
+}

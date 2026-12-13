@@ -109,7 +109,7 @@ function TaskForm({ session }: { session: Session }) {
               <SelectField
                 label="サンドボックス"
                 options={[{ value: session.sandboxImage, label: `${session.sandboxImage}(隔離)` }]}
-                hint="ネットワークと AWS 認証情報は渡されません"
+                hint="テストは外部に接続せず、AWS 認証情報も渡されません"
               />
             </Grid>
             <TextField label="タスクのタイトル" error={errors.title?.message} {...register("title")} />
@@ -164,7 +164,7 @@ function TaskForm({ session }: { session: Session }) {
             <KeyValue
               items={[
                 { label: "サンドボックス", value: <Code>goccy/go-linux</Code> },
-                { label: "外部ネットワーク", value: "遮断" },
+                { label: "外部ネットワーク", value: "許可先のみ" },
                 { label: "シークレット", value: "AWS ホスト内でロック" },
                 { label: "実行時間の上限", value: timeout ? duration(timeout * 60) : "—" },
                 { label: "PR の作成", value: "承認後のみ" },

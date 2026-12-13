@@ -95,8 +95,8 @@ function SettingsForm({ data }: { data: Sandbox }) {
       </Card>
 
       <Card title="ネットワークと隔離">
-        <SettingRow title="外部ネットワークを遮断">
-          <Switch label="外部ネットワークを遮断" checked locked />
+        <SettingRow title="テスト中は外部ネットワークを遮断">
+          <Switch label="テスト中は外部ネットワークを遮断" checked locked />
         </SettingRow>
         <SettingRow title="AWS 認証情報を渡さない">
           <Switch label="AWS 認証情報を渡さない" checked locked />
