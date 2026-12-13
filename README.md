@@ -2,7 +2,7 @@
 
 バックグラウンドで動くコーディングエージェントを、人が見守り、承認するための管理画面(画面上の名称は「AGENT SANDBOX」)。
 
-現在は[開発の段階](docs/spec/04-roadmap.md)の 1(サンドボックス)まで実装しています。
+現在は[開発の段階](docs/spec/04-roadmap.md)の 2(オーケストレータと LLM)まで実装しています。
 
 ## サンドボックスを試す
 
@@ -21,6 +21,22 @@ cd backend
 go test ./...                            # 仮想マシンを使わないテスト
 GUARDRAKE_SANDBOX_TEST=1 go test ./...  # 仮想マシンを起動するテストも実行
 ```
+
+## エージェントに依頼する
+
+Vertex AI の Gemini を呼び出せる Google Cloud プロジェクトと、アプリケーションのデフォルト認証情報(`gcloud auth application-default login`)が必要です。ワークスペースのコードは Vertex AI に送られ、直接書き換わります。
+
+```sh
+cp -r backend/testdata/sample /tmp/sample
+cd backend
+go run . -workspace /tmp/sample -project <プロジェクト ID> -timeout 30m \
+  -task "Offset が page 0 以下でも 0 を返すようにして、テストを足してください。"
+```
+
+- モデルは `-model`(既定 `gemini-4-neon`)、ロケーションは `-location`(既定 `global`)で変えられます。
+- テストは引数のコマンド(既定 `go test ./...`)で、失敗したら結果をモデルに返して最大 3 回やり直します。
+- 成否はモデルの返答ではなく、最後のテストの終了コードで決めます。
+- `-task` を付けた場合、`-timeout` は依頼全体の上限です。
 
 ## ドキュメント
 
