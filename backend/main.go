@@ -20,6 +20,13 @@ import (
 
 func main() {
 	log.SetFlags(0)
+	// Lambda sets the address of its runtime API.
+	if os.Getenv("AWS_LAMBDA_RUNTIME_API") != "" {
+		if err := serve(context.Background()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	workspace := flag.String("workspace", "", "exported tree to work on, without .git (required)")
 	image := flag.String("image", "golang:1.27-alpine", "guest image")
 	timeout := flag.Duration("timeout", 10*time.Minute, "limit of the command, or of the whole task")

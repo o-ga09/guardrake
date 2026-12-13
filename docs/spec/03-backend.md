@@ -38,7 +38,8 @@ flowchart TD
 | ワーカー | Lambda(ARM64、`provided.al2023`)、タイムアウトは最長 30 分 |
 | 代替の実行基盤 | 30 分を超えるタスクが常態化した場合に限り、ECS on Fargate(`RunTask`) |
 | リージョン | `ap-northeast-1` |
-| IaC | Terraform または CDK(未決定) |
+| IaC | Terraform。State は foundation、data、app の 3 つ([infra/README.md](../../infra/README.md)) |
+| ドメイン | `guardrake.o-ga09.com`(Cloudflare の DNS から API Gateway へ) |
 | 画面への配信 | WebSocket または SSE(未決定) |
 
 ## 信頼の境界

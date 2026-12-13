@@ -1,0 +1,149 @@
+data "aws_ecr_image" "backend" {
+  repository_name = local.foundation.ecr_repository_name
+  image_tag       = var.image_tag
+}
+
+resource "aws_cloudwatch_log_group" "function" {
+  for_each          = toset(["ingest", "worker"])
+  name              = "/aws/lambda/${local.name}-${each.key}"
+  retention_in_days = 7
+}
+
+resource "aws_iam_role_policy" "ingest" {
+  name = "app"
+  role = local.foundation.ingest_role.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.function["ingest"].arn}:*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
+        Resource = local.data.table.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "sqs:SendMessage"
+        Resource = local.data.queue.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/guardrake/${var.env}/*"
+      },
+    ]
+  })
+}
+
+# No GitHub credential and no parameter: the worker runs what the model writes.
+resource "aws_iam_role_policy" "worker" {
+  name = "app"
+  role = local.foundation.worker_role.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.function["worker"].arn}:*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "dynamodb:UpdateItem"
+        Resource = local.data.table.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"]
+        Resource = local.data.queue.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "${local.data.bucket.arn}/workspaces/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:PutObject"
+        Resource = "${local.data.bucket.arn}/artifacts/*"
+      },
+    ]
+  })
+}
+
+resource "aws_lambda_function" "ingest" {
+  function_name = "${local.name}-ingest"
+  role          = local.foundation.ingest_role.arn
+  package_type  = "Image"
+  image_uri     = data.aws_ecr_image.backend.image_uri
+  architectures = ["arm64"]
+  memory_size   = 512
+  timeout       = 10
+  environment {
+    variables = {
+      GUARDRAKE_ROLE          = "ingest"
+      TABLE_NAME              = local.data.table.name
+      QUEUE_URL               = local.data.queue.url
+      ALLOWED_REPOS           = join(",", var.allowed_repos)
+      GITHUB_SECRET_PARAMETER = "/guardrake/${var.env}/github-webhook-secret"
+      SLACK_SECRET_PARAMETER  = "/guardrake/${var.env}/slack-signing-secret"
+    }
+  }
+  lifecycle {
+    precondition {
+      condition     = local.foundation.cloudflare_account_id == var.cloudflare_account_id
+      error_message = "foundation was applied to another Cloudflare account."
+    }
+  }
+  depends_on = [aws_iam_role_policy.ingest, aws_cloudwatch_log_group.function]
+}
+
+resource "aws_lambda_function" "worker" {
+  function_name = "${local.name}-worker"
+  role          = local.foundation.worker_role.arn
+  package_type  = "Image"
+  image_uri     = data.aws_ecr_image.backend.image_uri
+  architectures = ["arm64"]
+  # The guest takes 4095 MiB of it.
+  memory_size                    = 10240
+  timeout                        = 1800
+  reserved_concurrent_executions = var.worker_concurrency
+  ephemeral_storage {
+    size = 10240
+  }
+  environment {
+    variables = {
+      GUARDRAKE_ROLE        = "worker"
+      TABLE_NAME            = local.data.table.name
+      BUCKET_NAME           = local.data.bucket.name
+      GOOGLE_CLOUD_PROJECT  = local.foundation.google.project_id
+      GOOGLE_TOKEN_AUDIENCE = local.foundation.google.audience
+      GOOGLE_CREDENTIALS_CONFIG = jsonencode({
+        type               = "external_account"
+        audience           = "//${local.foundation.google.provider}"
+        subject_token_type = "urn:ietf:params:oauth:token-type:jwt"
+        token_url          = "https://sts.googleapis.com/v1/token"
+        # Written by the function; see backend/lambda.go.
+        credential_source = { file = "/tmp/guardrake-oidc-token" }
+      })
+      MODEL_ID       = var.model_id
+      MODEL_LOCATION = var.model_location
+      GUEST_IMAGE    = var.guest_image
+    }
+  }
+  depends_on = [aws_iam_role_policy.worker, aws_cloudwatch_log_group.function]
+}
+
+resource "aws_lambda_event_source_mapping" "tasks" {
+  event_source_arn        = local.data.queue.arn
+  function_name           = aws_lambda_function.worker.arn
+  batch_size              = 1
+  function_response_types = ["ReportBatchItemFailures"]
+  scaling_config {
+    maximum_concurrency = var.worker_concurrency
+  }
+}

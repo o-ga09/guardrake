@@ -1,0 +1,70 @@
+variable "env" {
+  type        = string
+  description = "Name of the environment, part of every resource name."
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9]{1,9}$", var.env))
+    error_message = "env must be 2 to 10 lower case letters or digits."
+  }
+}
+
+variable "aws_account_id" {
+  type        = string
+  description = "The account this environment lives in. Any other is refused."
+  validation {
+    condition     = can(regex("^[0-9]{12}$", var.aws_account_id))
+    error_message = "aws_account_id must be 12 digits."
+  }
+}
+
+variable "aws_region" {
+  type = string
+}
+
+variable "state_bucket" {
+  type        = string
+  description = "Bucket of the states of the stacks below this one."
+}
+
+variable "cloudflare_account_id" {
+  type        = string
+  description = "Must be the account foundation was applied to."
+}
+
+variable "image_tag" {
+  type        = string
+  description = "Tag of the image in ECR, pushed by make image."
+}
+
+variable "allowed_repos" {
+  type        = list(string)
+  description = "Repositories (owner/name) a task may work on."
+  validation {
+    condition     = length(var.allowed_repos) > 0 && alltrue([for r in var.allowed_repos : can(regex("^[^/,]+/[^/,]+$", r))])
+    error_message = "allowed_repos needs at least one owner/name."
+  }
+}
+
+variable "worker_concurrency" {
+  type        = number
+  description = "Tasks that run at once. Reserving concurrency needs an account quota that leaves 100 unreserved."
+  default     = 3
+  validation {
+    condition     = var.worker_concurrency >= 2
+    error_message = "An SQS event source takes a concurrency of 2 or more."
+  }
+}
+
+variable "model_id" {
+  type    = string
+  default = "gemini-4-neon"
+}
+
+variable "model_location" {
+  type    = string
+  default = "global"
+}
+
+variable "guest_image" {
+  type    = string
+  default = "golang:1.27-alpine"
+}
