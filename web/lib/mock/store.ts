@@ -1,4 +1,4 @@
-// メモリ上の API の代わり。サーバーを再起動すると元に戻る。
+// モックの API(handlers.ts)が持つ状態。
 import type { CreateTaskRequest, MessageRequest } from "../api/requests";
 import type { Security, Task, TaskList, TaskStatus } from "../api/schemas";
 import { at, blankTask, defaultPreferences, defaultSandbox, defaultSecurity, repositories, seedTasks } from "./data";
@@ -188,7 +188,3 @@ export function createStore(now: () => number = Date.now) {
 }
 
 export type Store = ReturnType<typeof createStore>;
-
-// 開発サーバーの再読み込みでも状態を保つ。
-const holder = globalThis as { mockStore?: Store };
-export const store = () => (holder.mockStore ??= createStore());

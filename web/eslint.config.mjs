@@ -5,7 +5,7 @@ import typescript from "eslint-config-next/typescript";
 export default defineConfig([
   ...next,
   ...typescript,
-  globalIgnores([".next/**", "out/**", "next-env.d.ts"]),
+  globalIgnores([".next/**", "out/**", "next-env.d.ts", "public/mockServiceWorker.js"]),
   {
     // 画面のコンポーネントは見た目を持たない。Tailwind は components/ にだけ書く。
     files: ["app/**/*.tsx", "screens/**/*.tsx"],

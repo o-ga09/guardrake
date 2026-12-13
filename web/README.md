@@ -15,11 +15,11 @@ pnpm build      # out/ に静的ファイルを書き出す
 
 | | 開発(`pnpm dev`) | 本番(`pnpm build`) |
 | --- | --- | --- |
-| API | `app/api/**/route.mock.ts` のモック(メモリ上) | `backend/api.go`(DynamoDB と S3) |
+| API | MSW のモック(`lib/mock/`。ブラウザのメモリ上で、読み込み直すと元に戻る) | `backend/api.go`(DynamoDB と S3) |
 | サインイン | なし | Cognito(認可コードフローと PKCE) |
 | 接続先の指定 | `/api` 固定 | 配信先の `/config.json`(Terraform が置く) |
 
-`next.config.ts` が開発のときだけ `mock.ts` をページの拡張子に足すので、モックは本番のビルドに入りません。
+モックは開発のときだけ読み込むので、本番のビルドには入りません。`public/mockServiceWorker.js` は MSW が生成するファイルで、ビルドのあとに `out/` から消します。MSW を更新したら `pnpm exec msw init public/` で作り直します。
 
 応答の形は `lib/api/schemas.ts`(Zod)が定義します。バックエンドとモックの両方がこの形に合わせます。配置の手順は [infra/README.md](../infra/README.md) にあります。
 
@@ -29,11 +29,12 @@ pnpm build      # out/ に静的ファイルを書き出す
 
 | 場所 | 内容 |
 | --- | --- |
-| `app/` | ルーティング、`token.css`、モックの API |
+| `app/` | ルーティング、`token.css` |
 | `screens/` | 画面。`components/` を組み合わせる |
 | `components/` | 見た目を持つ部品 |
 | `lib/api/` | fetch のクライアントと TanStack Query のフック |
 | `lib/auth.ts`、`lib/config.ts` | サインインと接続先 |
+| `lib/mock/` | 開発で使う API のモック(MSW) |
 | `design/tokens.json` | デザインシステムのトークンの写し(版 `1797085337-b04b`) |
 
 ## 規約
