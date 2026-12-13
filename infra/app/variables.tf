@@ -68,3 +68,9 @@ variable "guest_image" {
   type    = string
   default = "golang:1.27-alpine"
 }
+
+variable "github_app_id" {
+  type        = string
+  description = "ID of the GitHub App. Empty until it is registered; tasks then fail with a message that says so."
+  default     = ""
+}

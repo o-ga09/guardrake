@@ -4,7 +4,7 @@ data "aws_ecr_image" "backend" {
 }
 
 resource "aws_cloudwatch_log_group" "function" {
-  for_each          = toset(["ingest", "worker"])
+  for_each          = toset(["ingest", "worker", "api", "repo"])
   name              = "/aws/lambda/${local.name}-${each.key}"
   retention_in_days = 7
 }
@@ -28,12 +28,15 @@ resource "aws_iam_role_policy" "ingest" {
       {
         Effect   = "Allow"
         Action   = "sqs:SendMessage"
-        Resource = local.data.queue.arn
+        Resource = local.data.repo_queue.arn
       },
       {
-        Effect   = "Allow"
-        Action   = "ssm:GetParameter"
-        Resource = "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/guardrake/${var.env}/*"
+        Effect = "Allow"
+        Action = "ssm:GetParameter"
+        Resource = [
+          "${local.parameters}/github-webhook-secret",
+          "${local.parameters}/slack-signing-secret",
+        ]
       },
     ]
   })
@@ -67,6 +70,12 @@ resource "aws_iam_role_policy" "worker" {
         Resource = "${local.data.bucket.arn}/workspaces/*"
       },
       {
+        # The patch a revision starts from.
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "${local.data.bucket.arn}/artifacts/*"
+      },
+      {
         Effect   = "Allow"
         Action   = "s3:PutObject"
         Resource = "${local.data.bucket.arn}/artifacts/*"
@@ -87,7 +96,7 @@ resource "aws_lambda_function" "ingest" {
     variables = {
       GUARDRAKE_ROLE          = "ingest"
       TABLE_NAME              = local.data.table.name
-      QUEUE_URL               = local.data.queue.url
+      QUEUE_URL               = local.data.repo_queue.url
       ALLOWED_REPOS           = join(",", var.allowed_repos)
       GITHUB_SECRET_PARAMETER = "/guardrake/${var.env}/github-webhook-secret"
       SLACK_SECRET_PARAMETER  = "/guardrake/${var.env}/slack-signing-secret"
@@ -146,4 +155,146 @@ resource "aws_lambda_event_source_mapping" "tasks" {
   scaling_config {
     maximum_concurrency = var.worker_concurrency
   }
+}
+
+# The web API. It reads what tasks leave behind and takes the decisions of the
+# user; it holds no credential of a repository.
+resource "aws_iam_role_policy" "api" {
+  name = "app"
+  role = local.foundation.api_role.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.function["api"].arn}:*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:Scan", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"]
+        Resource = local.data.table.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "${local.data.bucket.arn}/artifacts/*"
+      },
+      {
+        # So that a file that has expired reads as missing, not as denied. A
+        # condition on the prefix would not apply to a read of one object.
+        Effect   = "Allow"
+        Action   = "s3:ListBucket"
+        Resource = local.data.bucket.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "sqs:SendMessage"
+        Resource = local.data.repo_queue.arn
+      },
+    ]
+  })
+}
+
+# The one function with the key of the GitHub App. It runs nothing of a
+# repository.
+resource "aws_iam_role_policy" "repo" {
+  name = "app"
+  role = local.foundation.repo_role.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.function["repo"].arn}:*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+        Resource = local.data.table.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:GetObject"
+        Resource = "${local.data.bucket.arn}/artifacts/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "s3:PutObject"
+        Resource = "${local.data.bucket.arn}/workspaces/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"]
+        Resource = local.data.repo_queue.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "sqs:SendMessage"
+        Resource = local.data.queue.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = "${local.parameters}/github-app-private-key"
+      },
+    ]
+  })
+}
+
+resource "aws_lambda_function" "api" {
+  function_name = "${local.name}-api"
+  role          = local.foundation.api_role.arn
+  package_type  = "Image"
+  image_uri     = data.aws_ecr_image.backend.image_uri
+  architectures = ["arm64"]
+  memory_size   = 512
+  timeout       = 29
+  environment {
+    variables = {
+      GUARDRAKE_ROLE = "api"
+      TABLE_NAME     = local.data.table.name
+      BUCKET_NAME    = local.data.bucket.name
+      REPO_QUEUE_URL = local.data.repo_queue.url
+      ALLOWED_REPOS  = join(",", var.allowed_repos)
+      MODEL_ID       = var.model_id
+      MODEL_LOCATION = var.model_location
+      GUEST_IMAGE    = var.guest_image
+      GITHUB_APP_ID  = var.github_app_id
+    }
+  }
+  depends_on = [aws_iam_role_policy.api, aws_cloudwatch_log_group.function]
+}
+
+resource "aws_lambda_function" "repo" {
+  function_name = "${local.name}-repo"
+  role          = local.foundation.repo_role.arn
+  package_type  = "Image"
+  image_uri     = data.aws_ecr_image.backend.image_uri
+  architectures = ["arm64"]
+  memory_size   = 1024
+  timeout       = 600
+  ephemeral_storage {
+    size = 4096
+  }
+  environment {
+    variables = {
+      GUARDRAKE_ROLE           = "repo"
+      TABLE_NAME               = local.data.table.name
+      BUCKET_NAME              = local.data.bucket.name
+      TASK_QUEUE_URL           = local.data.queue.url
+      ALLOWED_REPOS            = join(",", var.allowed_repos)
+      GITHUB_APP_ID            = var.github_app_id
+      GITHUB_APP_KEY_PARAMETER = "/guardrake/${var.env}/github-app-private-key"
+    }
+  }
+  depends_on = [aws_iam_role_policy.repo, aws_cloudwatch_log_group.function]
+}
+
+resource "aws_lambda_event_source_mapping" "repo" {
+  event_source_arn        = local.data.repo_queue.arn
+  function_name           = aws_lambda_function.repo.arn
+  batch_size              = 1
+  function_response_types = ["ReportBatchItemFailures"]
 }

@@ -51,3 +51,13 @@ variable "domain_name" {
     error_message = "domain_name must be a subdomain of o-ga09.com."
   }
 }
+
+variable "web_domain_name" {
+  type        = string
+  description = "Domain of the web UI."
+  default     = "app.guardrake.o-ga09.com"
+  validation {
+    condition     = endswith(var.web_domain_name, ".o-ga09.com")
+    error_message = "web_domain_name must be a subdomain of o-ga09.com."
+  }
+}

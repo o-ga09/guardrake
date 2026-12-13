@@ -81,6 +81,9 @@ app)
   # ALLOWED_REPOS is a comma separated list of owner/name.
   TF_VAR_allowed_repos="[\"$(value ALLOWED_REPOS | sed 's/,/","/g')\"]"
   TF_VAR_image_tag=${IMAGE_TAG:-$(git -C "$infra/.." rev-parse --short=12 HEAD)}
+  # Optional: empty until the GitHub App is registered.
+  export TF_VAR_github_app_id
+  TF_VAR_github_app_id=$(value GITHUB_APP_ID)
   ;;
 esac
 

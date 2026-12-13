@@ -61,6 +61,18 @@ func serve(ctx context.Context) error {
 			return err
 		}
 		lambda.Start(w.handle)
+	case "api":
+		a, err := newLambdaAPI(cfg)
+		if err != nil {
+			return err
+		}
+		lambda.Start(a.handle)
+	case "repo":
+		r, err := newLambdaRepo(cfg)
+		if err != nil {
+			return err
+		}
+		lambda.Start(r.handle)
 	default:
 		return fmt.Errorf("unknown GUARDRAKE_ROLE %q", role)
 	}
@@ -97,6 +109,58 @@ func newLambdaIngest(cfg aws.Config) (*ingest, error) {
 	}, nil
 }
 
+func newLambdaAPI(cfg aws.Config) (*api, error) {
+	v, err := env("TABLE_NAME", "BUCKET_NAME", "REPO_QUEUE_URL", "ALLOWED_REPOS", "MODEL_ID", "MODEL_LOCATION", "GUEST_IMAGE")
+	if err != nil {
+		return nil, err
+	}
+	store := &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]}
+	queue := &sqsQueue{client: sqs.NewFromConfig(cfg), url: v["REPO_QUEUE_URL"]}
+	repos := strings.Split(v["ALLOWED_REPOS"], ",")
+	return &api{
+		ingest: &ingest{store: store, queue: queue, repos: repos, now: time.Now},
+		store:  store,
+		blobs:  &s3Blobs{client: s3.NewFromConfig(cfg), bucket: v["BUCKET_NAME"]},
+		config: apiConfig{
+			region: cfg.Region, model: v["MODEL_ID"], modelLocation: v["MODEL_LOCATION"],
+			guestImage: v["GUEST_IMAGE"],
+			// Empty until the GitHub App is registered.
+			githubAppID: os.Getenv("GITHUB_APP_ID"),
+		},
+	}, nil
+}
+
+func newLambdaRepo(cfg aws.Config) (*repoWorker, error) {
+	v, err := env("TABLE_NAME", "BUCKET_NAME", "TASK_QUEUE_URL", "GITHUB_APP_KEY_PARAMETER", "ALLOWED_REPOS")
+	if err != nil {
+		return nil, err
+	}
+	parameters := ssm.NewFromConfig(cfg)
+	return &repoWorker{
+		store: &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]},
+		blobs: &s3Blobs{client: s3.NewFromConfig(cfg), bucket: v["BUCKET_NAME"]},
+		tasks: &sqsQueue{client: sqs.NewFromConfig(cfg), url: v["TASK_QUEUE_URL"]},
+		repos: strings.Split(v["ALLOWED_REPOS"], ","),
+		host: &githubApp{
+			appID:  os.Getenv("GITHUB_APP_ID"),
+			apiURL: "https://api.github.com",
+			gitURL: "https://github.com",
+			// Read on every use, so that a key registered or rotated later
+			// is taken without a deploy.
+			privateKey: func(ctx context.Context) (string, error) {
+				out, err := parameters.GetParameter(ctx, &ssm.GetParameterInput{
+					Name: aws.String(v["GITHUB_APP_KEY_PARAMETER"]), WithDecryption: aws.Bool(true),
+				})
+				if err != nil {
+					return "", err
+				}
+				return aws.ToString(out.Parameter.Value), nil
+			},
+			now: time.Now,
+		},
+	}, nil
+}
+
 func newLambdaWorker(cfg aws.Config) (*worker, error) {
 	v, err := env("TABLE_NAME", "BUCKET_NAME", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CREDENTIALS_CONFIG",
 		"GOOGLE_TOKEN_AUDIENCE", "MODEL_ID", "MODEL_LOCATION", "GUEST_IMAGE")
@@ -116,7 +180,7 @@ func newLambdaWorker(cfg aws.Config) (*worker, error) {
 	return &worker{
 		store: &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]},
 		blobs: &s3Blobs{client: s3.NewFromConfig(cfg), bucket: v["BUCKET_NAME"]},
-		run: func(ctx context.Context, workspace, prompt string, timeout time.Duration) (taskResult, error) {
+		run: func(ctx context.Context, workspace, prompt string, seed []byte, timeout time.Duration) (taskResult, error) {
 			if err := writeToken(ctx, tokens, v["GOOGLE_TOKEN_AUDIENCE"]); err != nil {
 				return taskResult{}, fmt.Errorf("get the identity token: %w", err)
 			}
@@ -126,11 +190,13 @@ func newLambdaWorker(cfg aws.Config) (*worker, error) {
 			}
 			var patch bytes.Buffer
 			logs := &tailBuffer{limit: logLimit}
+			var summary string
 			code, err := run(ctx, options{
 				workspace: workspace, image: v["GUEST_IMAGE"], timeout: timeout,
 				command: []string{"go", "test", "./..."}, task: prompt, llm: llm,
+				seed: seed, summary: &summary,
 			}, &patch, logs)
-			return taskResult{patch: patch.Bytes(), log: []byte(logs.String()), passed: err == nil && code == 0}, err
+			return taskResult{patch: patch.Bytes(), log: []byte(logs.String()), passed: err == nil && code == 0, summary: summary}, err
 		},
 	}, nil
 }

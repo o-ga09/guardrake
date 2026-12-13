@@ -2,7 +2,7 @@
 
 バックグラウンドで動くコーディングエージェントを、人が見守り、承認するための管理画面(画面上の名称は「AGENT SANDBOX」)。
 
-現在は[開発の段階](docs/spec/04-roadmap.md)の 3(インフラと受付)のコードまで実装しています。インフラの適用手順は[infra/README.md](infra/README.md)にあります。
+現在は[開発の段階](docs/spec/04-roadmap.md)の 4 のうち、差分の検査、画面からの承認、Pull Request の作成までのコードを実装しています。AWS にはまだ適用していません。インフラの適用手順は[infra/README.md](infra/README.md)にあります。管理画面は段階の外で実装していて、起動方法は[web/README.md](web/README.md)にあります。
 
 ## サンドボックスを試す
 

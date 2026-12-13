@@ -144,7 +144,6 @@ func TestBadSignaturesAreRefused(t *testing.T) {
 		"replay of slack": old,
 		"unsigned github": httpRequest("/webhooks/github", labeled, nil),
 		"unsigned slack":  httpRequest("/webhooks/slack", `{}`, nil),
-		"web without IAM": httpRequest("/tasks", `{"repo":"o-ga09/sample","prompt":"x"}`, nil),
 	} {
 		i, _, queue := newIngest()
 		if res := handle(t, i, req); res.StatusCode != 401 || len(queue.bodies) != 0 {
@@ -175,19 +174,6 @@ func TestSlackURLVerification(t *testing.T) {
 	res := handle(t, i, slackRequest(`{"type":"url_verification","challenge":"abc"}`, testNow))
 	if res.StatusCode != 200 || res.Body != "abc" {
 		t.Errorf("status %d body %q", res.StatusCode, res.Body)
-	}
-}
-
-func TestWebRequest(t *testing.T) {
-	i, _, queue := newIngest()
-	req := httpRequest("/tasks", `{"repo":"o-ga09/sample","prompt":"x","timeout_minutes":30}`, nil)
-	req.RequestContext.Authorizer = &events.APIGatewayV2HTTPRequestContextAuthorizerDescription{
-		IAM: &events.APIGatewayV2HTTPRequestContextAuthorizerIAMDescription{UserARN: "arn:aws:iam::1:user/a"},
-	}
-	res := handle(t, i, req)
-	got := sent(t, queue)
-	if res.StatusCode != 202 || len(got) != 1 || got[0].TimeoutMinutes != 30 || got[0].SourceMetadata.Branch != "main" {
-		t.Errorf("status %d, sent %+v", res.StatusCode, got)
 	}
 }
 

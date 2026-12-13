@@ -1,5 +1,6 @@
 locals {
   name       = "guardrake-${var.env}"
+  parameters = "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/guardrake/${var.env}"
   foundation = data.terraform_remote_state.foundation.outputs
   data       = data.terraform_remote_state.data.outputs
 }

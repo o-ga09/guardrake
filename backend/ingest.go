@@ -46,6 +46,7 @@ type ingest struct {
 }
 
 type httpResponse = events.APIGatewayV2HTTPResponse
+type httpEvent = events.APIGatewayV2HTTPRequest
 
 func reply(code int, body string) httpResponse {
 	return httpResponse{StatusCode: code, Body: body}
@@ -67,8 +68,6 @@ func (i *ingest) handle(ctx context.Context, req events.APIGatewayV2HTTPRequest)
 		return i.github(ctx, req.Headers, body)
 	case "/webhooks/slack":
 		return i.slack(ctx, req.Headers, body)
-	case "/tasks":
-		return i.web(ctx, req, body)
 	}
 	return reply(http.StatusNotFound, "not found"), nil
 }
@@ -184,31 +183,6 @@ func (i *ingest) slack(ctx context.Context, headers map[string]string, body []by
 		SourceChannel:  "slack",
 		SourceMetadata: SourceMetadata{Repo: repo, Branch: branch, SlackThreadTS: thread},
 		UserPrompt:     strings.TrimSpace(prompt),
-	})
-}
-
-// web takes a request that API Gateway has authorized with IAM.
-func (i *ingest) web(ctx context.Context, req events.APIGatewayV2HTTPRequest, body []byte) (httpResponse, error) {
-	if a := req.RequestContext.Authorizer; a == nil || a.IAM == nil {
-		return reply(http.StatusUnauthorized, "not authorized"), nil
-	}
-	var in struct {
-		Repo           string `json:"repo"`
-		Branch         string `json:"branch"`
-		Prompt         string `json:"prompt"`
-		TimeoutMinutes int    `json:"timeout_minutes"`
-	}
-	if err := json.Unmarshal(body, &in); err != nil || in.Prompt == "" {
-		return reply(http.StatusBadRequest, "repo and prompt are required"), nil
-	}
-	if in.Branch == "" {
-		in.Branch = "main"
-	}
-	return i.accept(ctx, "web:"+req.RequestContext.RequestID, Request{
-		SourceChannel:  "web",
-		SourceMetadata: SourceMetadata{Repo: in.Repo, Branch: in.Branch},
-		UserPrompt:     in.Prompt,
-		TimeoutMinutes: in.TimeoutMinutes,
 	})
 }
 

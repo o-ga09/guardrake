@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,13 +35,15 @@ type taskResult struct {
 	patch  []byte
 	log    []byte
 	passed bool
+	// summary is the last answer of the model.
+	summary string
 }
 
 // worker runs the tasks of the queue.
 type worker struct {
 	store taskStore
 	blobs blobs
-	run   func(ctx context.Context, workspace, prompt string, timeout time.Duration) (taskResult, error)
+	run   func(ctx context.Context, workspace, prompt string, seed []byte, timeout time.Duration) (taskResult, error)
 }
 
 // handle reports a message as failed only when the state of its task could not
@@ -80,7 +84,9 @@ func (w *worker) process(ctx context.Context, m events.SQSMessage) error {
 		runCtx, stop = context.WithDeadline(ctx, end.Add(-saveTime))
 		defer stop()
 	}
+	began := time.Now()
 	result, runErr := w.execute(runCtx, r)
+	took := time.Since(began)
 	// The outcome is saved even when the time of the invocation is over.
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
@@ -102,7 +108,14 @@ func (w *worker) process(ctx context.Context, m events.SQSMessage) error {
 	); err != nil {
 		status, reason = statusFailed, "the artifacts could not be saved: "+err.Error()
 	}
-	_, err = w.store.Transition(save, r.TaskID, statusRunning, status, reason)
+	_, err = w.store.Update(save, r.TaskID, []string{statusRunning}, map[string]any{
+		"status":           status,
+		"reason":           reason,
+		"duration_seconds": int(took.Seconds()),
+		"summary":          result.summary,
+		// What is approved is this patch and no other.
+		"patch_sha256": digest(result.patch),
+	})
 	return err
 }
 
@@ -122,7 +135,35 @@ func (w *worker) execute(ctx context.Context, r Request) (taskResult, error) {
 	if err := extract(archive, dir); err != nil {
 		return taskResult{}, fmt.Errorf("unpack the workspace: %w", err)
 	}
-	return w.run(ctx, dir, r.UserPrompt, taskTimeout(r.TimeoutMinutes))
+	var seed []byte
+	if r.Revise {
+		if seed, err = read(ctx, w.blobs, "artifacts/"+r.TaskID+"/patch.diff"); err != nil {
+			return taskResult{}, fmt.Errorf("get the patch to revise: %w", err)
+		}
+	}
+	prompt := r.UserPrompt
+	if r.AddTests {
+		prompt += "\n\nAdd tests of the boundary values of what you change."
+	}
+	return w.run(ctx, dir, prompt, seed, taskTimeout(r.TimeoutMinutes))
+}
+
+// digest names the content of a patch. No patch has no name.
+func digest(patch []byte) string {
+	if len(patch) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(patch)
+	return hex.EncodeToString(sum[:])
+}
+
+func read(ctx context.Context, b blobs, key string) ([]byte, error) {
+	r, err := b.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return io.ReadAll(r)
 }
 
 func taskTimeout(minutes int) time.Duration {
