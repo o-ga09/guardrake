@@ -1,0 +1,188 @@
+/*
+ * デザインシステム「Agent Sandbox」のトークン。値の正は design/tokens.json。
+ * 食い違いは tests/design-system.test.ts が検出する。
+ * Tailwind の既定値は無効にし、ここにある値だけを使えるようにする。
+ */
+
+/* 色と影。dark が基準で、light は同じ名前の値だけを差し替える。 */
+:root {
+  color-scheme: dark;
+  --bg: #0b1220;
+  --surface: #101828;
+  --surface-raised: #162238;
+  --surface-sunken: #070c17;
+  --border: #23314d;
+  --border-control: #6b7fa6;
+  --text: #e6ecf8;
+  --text-muted: #9fadc7;
+  --on-primary: #ffffff;
+  --on-success: #ffffff;
+  --on-danger: #ffffff;
+  --primary: #2563eb;
+  --primary-text: #86b5ff;
+  --primary-tint: #17305e;
+  --success-fill: #15803d;
+  --success-text: #5fe38f;
+  --success-tint: #0e3023;
+  --danger-fill: #b91c1c;
+  --danger-text: #ff9494;
+  --danger-tint: #3d1619;
+  --warning-fill: #f59e0b;
+  --warning-text: #fbbf4a;
+  --warning-tint: #3a2a0a;
+  --violet-text: #c8b8ff;
+  --violet-tint: #2b2152;
+  --focus-ring: #86b5ff;
+  --elevation-sm: 0 1px 2px #00000080;
+  --elevation-md: 0 8px 24px #00000099;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f6fb;
+  --surface: #ffffff;
+  --surface-raised: #f1f4fa;
+  --surface-sunken: #e9edf5;
+  --border: #d5dce8;
+  --border-control: #66758f;
+  --text: #0f1b33;
+  --text-muted: #475773;
+  --on-primary: #ffffff;
+  --on-success: #ffffff;
+  --on-danger: #ffffff;
+  --primary: #1d4ed8;
+  --primary-text: #1d4ed8;
+  --primary-tint: #dbe6ff;
+  --success-fill: #15803d;
+  --success-text: #166534;
+  --success-tint: #dcf5e4;
+  --danger-fill: #b91c1c;
+  --danger-text: #b91c1c;
+  --danger-tint: #fde4e4;
+  --warning-fill: #c2610a;
+  --warning-text: #8a4a07;
+  --warning-tint: #fdf0cd;
+  --violet-text: #6d28d9;
+  --violet-tint: #ece6fd;
+  --focus-ring: #1d4ed8;
+  --elevation-sm: 0 1px 2px #0f1b3320;
+  --elevation-md: 0 8px 24px #0f1b3329;
+}
+
+@theme static {
+  --color-*: initial;
+  --spacing: initial;
+  --spacing-*: initial;
+  --container-*: initial;
+  --text-*: initial;
+  --font-weight-*: initial;
+  --tracking-*: initial;
+  --leading-*: initial;
+  --radius-*: initial;
+  --shadow-*: initial;
+
+  /* 余白 */
+  --spacing-0: 0px;
+  --spacing-1: 4px;
+  --spacing-2: 8px;
+  --spacing-3: 12px;
+  --spacing-4: 16px;
+  --spacing-5: 20px;
+  --spacing-6: 24px;
+  --spacing-8: 32px;
+  --spacing-10: 40px;
+
+  /* 部品とレイアウトの寸法(デザインシステムの bundle.css と 01-common.md) */
+  --spacing-dot: 7px;
+  --spacing-icon-sm: 16px;
+  --spacing-icon: 20px;
+  --spacing-badge: 24px;
+  --spacing-chip: 28px;
+  --spacing-control-sm: 30px;
+  --spacing-control: 36px;
+  --spacing-nav: 40px;
+  --spacing-header: 64px;
+  --spacing-sidebar: 260px;
+  --spacing-aside: 320px;
+  --container-stat: 200px;
+  --container-column: 320px;
+  --container-main: 480px;
+  --container-dialog: 480px;
+  --container-message: 720px;
+
+  /* 文字 */
+  --text-title-xl: 24px;
+  --text-title-xl--line-height: 34px;
+  --text-title-xl--font-weight: 700;
+  --text-title-lg: 20px;
+  --text-title-lg--line-height: 30px;
+  --text-title-lg--font-weight: 700;
+  --text-title-md: 16px;
+  --text-title-md--line-height: 26px;
+  --text-title-md--font-weight: 700;
+  --text-body: 14px;
+  --text-body--line-height: 24px;
+  --text-body--font-weight: 400;
+  --text-body--letter-spacing: 0.02em;
+  --text-body-strong: 14px;
+  --text-body-strong--line-height: 24px;
+  --text-body-strong--font-weight: 500;
+  --text-body-strong--letter-spacing: 0.02em;
+  --text-body-sm: 13px;
+  --text-body-sm--line-height: 22px;
+  --text-body-sm--font-weight: 400;
+  --text-body-sm--letter-spacing: 0.02em;
+  --text-caption: 12px;
+  --text-caption--line-height: 18px;
+  --text-caption--font-weight: 500;
+  --text-caption--letter-spacing: 0.02em;
+  --text-code: 13px;
+  --text-code--line-height: 22px;
+  --text-code--font-weight: 400;
+  --text-code-sm: 12px;
+  --text-code-sm--line-height: 20px;
+  --text-code-sm--font-weight: 400;
+
+  /* 角 */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+}
+
+@theme inline {
+  --font-sans: var(--font-noto), "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), "JetBrains Mono", var(--font-noto), "Noto Sans JP", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-sunken: var(--surface-sunken);
+  --color-border: var(--border);
+  --color-border-control: var(--border-control);
+  --color-text: var(--text);
+  --color-text-muted: var(--text-muted);
+  --color-on-primary: var(--on-primary);
+  --color-on-success: var(--on-success);
+  --color-on-danger: var(--on-danger);
+  --color-primary: var(--primary);
+  --color-primary-text: var(--primary-text);
+  --color-primary-tint: var(--primary-tint);
+  --color-success-fill: var(--success-fill);
+  --color-success-text: var(--success-text);
+  --color-success-tint: var(--success-tint);
+  --color-danger-fill: var(--danger-fill);
+  --color-danger-text: var(--danger-text);
+  --color-danger-tint: var(--danger-tint);
+  --color-warning-fill: var(--warning-fill);
+  --color-warning-text: var(--warning-text);
+  --color-warning-tint: var(--warning-tint);
+  --color-violet-text: var(--violet-text);
+  --color-violet-tint: var(--violet-tint);
+  --color-focus-ring: var(--focus-ring);
+
+  --shadow-sm: var(--elevation-sm);
+  --shadow-md: var(--elevation-md);
+}

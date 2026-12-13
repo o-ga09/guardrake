@@ -1,0 +1,175 @@
+// 画面デザインのサンプル値をもとにしたモックのデータ。
+// モデル、版、メモリは docs/spec/02-architecture.md の値にしている。
+import type { Preferences, SandboxSettings, SecuritySettings, Task, TaskStatus } from "../api/schemas";
+
+export const model = "Vertex AI Gemini Neon";
+export const image = "go-linux v0.1.1";
+export const memoryLimitMiB = 4095;
+
+export const repositories = [
+  { name: "my-org/user-service", branches: ["main", "develop", "release/1.4"] },
+  { name: "my-org/auth-api", branches: ["main", "develop"] },
+];
+
+/** 今日から daysAgo 日前の、日本時間の時刻。 */
+export function at(daysAgo: number, time: string): string {
+  const day = new Date(Date.now() + 9 * 3600_000 - daysAgo * 86_400_000).toISOString().slice(0, 10);
+  return new Date(`${day}T${time}+09:00`).toISOString();
+}
+
+export function blankTask(
+  id: string,
+  title: string,
+  status: TaskStatus,
+  updatedAt: string,
+  rest: Partial<Task> = {},
+): Task {
+  return {
+    id,
+    title,
+    status,
+    updatedAt,
+    note: "",
+    repo: "my-org/user-service",
+    branch: "main",
+    agent: model,
+    durationSeconds: null,
+    prompt: title,
+    origin: null,
+    requestedAt: updatedAt,
+    workBranch: null,
+    slackNotify: true,
+    plan: [],
+    logs: [],
+    changes: [],
+    diffs: [],
+    files: [],
+    tests: [],
+    failure: null,
+    approval: null,
+    pullRequest: null,
+    messages: [],
+    sandbox: { id: `vm-${id.replace(/\D/g, "").padStart(3, "0")}`, cpuPercent: null, memoryMiB: null, memoryLimitMiB },
+    ...rest,
+  };
+}
+
+function done(n: number, title: string, repo: string, updatedAt: string, pr: number, seconds: number): Task {
+  const url = `https://github.com/${repo}/pull/${pr}`;
+  return blankTask(`task_${n}`, title, "completed", updatedAt, {
+    repo,
+    note: `PR #${pr}`,
+    durationSeconds: seconds,
+    pullRequest: { number: pr, url, title },
+    approval: { by: "Dev Admin", at: updatedAt },
+  });
+}
+
+const paginationDiff = [
+  "@@ -42,6 +42,12 @@ func GetUsers(w http.ResponseWriter, r *http.Request) {",
+  "-    offset := page * limit",
+  "+    if page < 1 { page = 1 }",
+  "+    if limit < 1 || limit > 100 { limit = 20 }",
+  "+    offset := (page - 1) * limit",
+];
+
+const plan = [
+  "handlers/users.go の offset 計算とパラメータ検証を修正します",
+  "handlers/users_test.go に境界値のテストを追加します",
+  "隔離環境で go test ./... を実行します",
+];
+
+export function seedTasks(): Task[] {
+  return [
+    blankTask("task_142", "ユーザー一覧 API のページネーションを修正", "awaiting_approval", at(0, "09:43:00"), {
+      note: "承認を待っています",
+      prompt:
+        "ユーザー一覧 API(/api/v1/users)のページネーションにバグがあります。page=0 だと空のデータが返るかエラーになります。\n\nテストを書いて、offset = (page - 1) * limit になるように修正してください。\nlimit が 0 以下や 100 超の時のガードレール(デフォルト 20)も入れてほしいです。",
+      origin: "GitHub Issue #84(Webhook)",
+      requestedAt: at(0, "09:40:00"),
+      durationSeconds: 82,
+      workBranch: "agent/fix-pagination",
+      plan,
+      logs: [
+        { time: "09:42:10", tag: "HOST", text: "ワークスペースをマウント(my-org/user-service)" },
+        { time: "09:42:12", tag: "LLM", text: "handlers/users.go:42 で offset の計算ミスを検出" },
+        { time: "09:42:14", tag: "SANDBOX", text: "ページネーション修正とガードレールを適用" },
+        { time: "09:42:15", tag: "SANDBOX", text: "go test -v ./handlers/... -run TestUserPagination" },
+        { time: "09:42:17", tag: "SANDBOX", text: "PASS: TestUserPagination (0.14s) — 4 ケース成功" },
+        { time: "09:42:19", tag: "HOST", text: "差分を生成。サンドボックスを破棄し、承認を待機中" },
+      ],
+      changes: [
+        "page < 1 の場合に 1 に補正",
+        "limit が 1 未満または 100 超の場合にデフォルト 20 に制限",
+        "offset 計算を (page - 1) * limit に修正",
+        "handlers/users_test.go に正常系・境界系のテストケースを追加",
+      ],
+      diffs: [{ file: "handlers/users.go", lines: paginationDiff }],
+      files: [
+        { path: "handlers/users.go", added: 6, removed: 1 },
+        { path: "handlers/users_test.go", added: 32, removed: 0 },
+      ],
+      tests: [{ name: "TestUserPagination", result: "passed" }],
+      sandbox: { id: "vm-042", cpuPercent: 0, memoryMiB: 1229, memoryLimitMiB },
+    }),
+    done(141, "ヘルスチェックのエンドポイントを追加", "my-org/user-service", at(1, "17:05:00"), 320, 78),
+    done(140, "認証バリデーションを更新", "my-org/auth-api", at(1, "14:21:00"), 319, 123),
+    blankTask("task_139", "Dockerfile の entrypoint を修正", "failed", at(1, "11:09:00"), {
+      note: "テスト失敗",
+      prompt: "Dockerfile の entrypoint が壊れていて、コンテナが起動しません。修正してください。",
+      requestedAt: at(1, "11:08:00"),
+      durationSeconds: 48,
+      plan: ["Dockerfile の entrypoint を確認して修正します", "go test ./... を実行します"],
+      logs: [
+        { time: "11:08:20", tag: "HOST", text: "ワークスペースをマウント(my-org/user-service)" },
+        { time: "11:08:41", tag: "SANDBOX", text: "go test ./..." },
+        { time: "11:09:02", tag: "SANDBOX", text: "FAIL: TestEntrypoint (0.02s)" },
+        { time: "11:09:03", tag: "SYSTEM", text: "テスト失敗でタスクを停止" },
+      ],
+      tests: [
+        { name: "TestHealthcheck", result: "passed" },
+        { name: "TestEntrypoint", result: "failed" },
+      ],
+      failure: { tests: ["TestEntrypoint"], cause: "entrypoint が参照する実行ファイルがイメージに含まれていない可能性があります。" },
+      sandbox: { id: "vm-039", cpuPercent: 0, memoryMiB: 614, memoryLimitMiB },
+    }),
+    done(138, "DB マイグレーションの整理", "my-org/user-service", at(3, "16:40:00"), 317, 112),
+    done(137, "ログ出力のフォーマットを統一", "my-org/auth-api", at(3, "10:12:00"), 316, 65),
+    done(136, "依存パッケージの更新", "my-org/user-service", at(4, "15:30:00"), 315, 160),
+    blankTask("task_135", "CI のキャッシュ設定を修正", "failed", at(4, "09:55:00"), {
+      repo: "my-org/auth-api",
+      note: "テスト失敗",
+      durationSeconds: 31,
+      failure: { tests: [], cause: "テストの実行に失敗しました。" },
+    }),
+    done(134, "README の手順を更新", "my-org/user-service", at(5, "18:02:00"), 312, 54),
+    done(133, "エラーレスポンスの形式を統一", "my-org/auth-api", at(6, "13:47:00"), 310, 141),
+  ];
+}
+
+export const defaultSandbox: SandboxSettings = {
+  image,
+  timeoutMinutes: 10,
+  concurrency: 3,
+  readOnlyRootfs: true,
+  unprivileged: true,
+  retentionHours: 24,
+};
+
+export const defaultSecurity: SecuritySettings = {
+  maskLogs: true,
+  restrictPaths: true,
+  protectBranches: true,
+  allowedPaths: ["handlers/**", "**/*_test.go"],
+  deniedPaths: [".github/**"],
+};
+
+export const defaultPreferences: Preferences = {
+  language: "ja",
+  timezone: "Asia/Tokyo",
+  theme: "dark",
+  notifyAwaiting: true,
+  notifyFailed: true,
+  notifyCompleted: false,
+  logRetentionDays: 30,
+};

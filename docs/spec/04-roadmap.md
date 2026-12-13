@@ -17,7 +17,7 @@ Google Cloud への OIDC(Workload Identity Federation)の認証は段階 3 で�
 
 ```
 backend/   # Go。直下にフラットに置き、pkg/ や internal/ は作らない
-web/       # Next.js(未作成)
+web/       # Next.js(画面。API はモック)
 infra/     # Terraform(foundation、data、app)
 docs/
 ```
