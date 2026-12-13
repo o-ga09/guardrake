@@ -2,7 +2,25 @@
 
 バックグラウンドで動くコーディングエージェントを、人が見守り、承認するための管理画面(画面上の名称は「AGENT SANDBOX」)。
 
-現在は仕様の整理段階で、実装はありません。
+現在は[開発の段階](docs/spec/04-roadmap.md)の 1(サンドボックス)まで実装しています。
+
+## サンドボックスを試す
+
+Go 1.27 以上と git が必要です。ゲストに 4 GiB 弱のメモリを割り当てます。
+
+```sh
+cp -r backend/testdata/sample /tmp/sample
+cd backend
+go run . -workspace /tmp/sample -timeout 15m
+```
+
+標準出力に差分、標準エラーにコマンドの出力を書きます。実行するコマンドは引数で変えられます(既定は `go test ./...`)。
+
+```sh
+cd backend
+go test ./...                            # 仮想マシンを使わないテスト
+GUARDRAKE_SANDBOX_TEST=1 go test ./...  # 仮想マシンを起動するテストも実行
+```
 
 ## ドキュメント
 
