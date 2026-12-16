@@ -61,12 +61,13 @@ resource "aws_s3_object" "config" {
   key           = "config.json"
   content_type  = "application/json"
   cache_control = "no-store"
-  content = jsonencode({
+  content = jsonencode(merge({
     apiBaseUrl    = local.api_url
     authority     = local.data.user_pool.issuer
     clientId      = local.data.user_pool.client_id
     cognitoDomain = local.data.user_pool.domain
-  })
+    # Left out when empty: the page reads a missing key as "none", not null.
+  }, local.data.user_pool.identity_provider == "" ? {} : { identityProvider = local.data.user_pool.identity_provider }))
 }
 
 resource "aws_cloudfront_origin_access_control" "web" {

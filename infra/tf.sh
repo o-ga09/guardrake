@@ -73,7 +73,9 @@ foundation)
   TF_VAR_cloudflare_zone_id=$(value CLOUDFLARE_ZONE_ID)
   ;;
 data)
-  export TF_VAR_state_bucket=$bucket
+  export TF_VAR_state_bucket=$bucket TF_VAR_google_client_id
+  # Optional: empty until the OAuth client of Google exists.
+  TF_VAR_google_client_id=$(value GOOGLE_CLIENT_ID)
   ;;
 app)
   export TF_VAR_state_bucket=$bucket TF_VAR_cloudflare_account_id TF_VAR_allowed_repos TF_VAR_image_tag

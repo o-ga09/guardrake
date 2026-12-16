@@ -113,7 +113,9 @@ aws cognito-idp admin-add-user-to-group --user-pool-id <ID> --username <名前> 
 | --- | --- |
 | `admin` | すべて |
 | `approver` | 依頼、承認、再試行、破棄 |
-| `viewer`(またはグループなし) | 閲覧 |
+| `viewer` | 閲覧 |
+
+どのグループにも入っていないユーザーは、API がすべて 403 にします。Google でサインインしたユーザーは初回のサインインでプールに自動で作られるため、グループに入れることが入室の条件です。
 
 ### 8. GitHub App
 
@@ -129,6 +131,13 @@ aws cognito-idp admin-add-user-to-group --user-pool-id <ID> --username <名前> 
 画面の「連携」で、管理者が「ログインする」を押し、認可ページのコードを貼り付けます。トークンは `/guardrake/prod/claude-token` に保存されます(有効期間 1 年)。ログインするまで、タスクは失敗します。
 
 既存の環境に適用する場合は、ログイン関数のロールを作るため `foundation` を先に適用します。
+
+### 10. Google でのサインイン(任意)
+
+1. Google Cloud で OAuth クライアント(ウェブ アプリケーション)を作る。承認済みのリダイレクト URI は `<data の user_pool.domain>/oauth2/idpresponse`。
+2. シークレットを `aws ssm put-parameter --type SecureString --name /guardrake/prod/google-client-secret --value file://<ファイル>` で登録する。
+3. `infra/env/prod.env` の `GOOGLE_CLIENT_ID` に ID を書き、`data`、`app` の順に plan、apply する。画面の `config.json` に `identityProvider` が入り、ログイン画面のボタンが Google へ直接移る。`picture` は ID トークンに入り、ユーザーのアイコンになる。
+4. 初回のサインインの後、`admin-add-user-to-group` でそのユーザー(`Google_<sub>`)をグループに入れる。入れるまでは 403 になる。
 
 ## 依頼の受け口
 

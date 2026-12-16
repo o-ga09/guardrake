@@ -74,10 +74,10 @@ func callerOf(req httpEvent) (caller, bool) {
 	if a == nil || a.JWT == nil || a.JWT.Claims["username"] == "" {
 		return caller{}, false
 	}
-	c := caller{name: a.JWT.Claims["username"], role: roleViewer}
+	c := caller{name: a.JWT.Claims["username"]}
 	// API Gateway writes a list as "[a b]".
 	groups := strings.Fields(strings.Trim(a.JWT.Claims["cognito:groups"], "[]"))
-	for _, role := range []string{roleAdmin, roleApprover} {
+	for _, role := range []string{roleAdmin, roleApprover, roleViewer} {
 		if slices.Contains(groups, role) {
 			c.role = role
 			break
@@ -90,6 +90,11 @@ func (a *api) handle(ctx context.Context, req httpEvent) (httpResponse, error) {
 	c, ok := callerOf(req)
 	if !ok {
 		return reply(http.StatusUnauthorized, "サインインしてください"), nil
+	}
+	// A user of an identity provider is made by signing in, so the group is what
+	// lets one in.
+	if c.role == "" {
+		return reply(http.StatusForbidden, "権限がありません。管理者にグループへの追加を依頼してください"), nil
 	}
 	body := []byte(req.Body)
 	if req.IsBase64Encoded {
@@ -145,6 +150,11 @@ func (a *api) route(ctx context.Context, c caller, req httpEvent, body []byte) (
 			return httpResponse{}, forbidden
 		}
 		return a.claudeAction(ctx, c, parts[1], body)
+	case method == http.MethodPut && len(parts) == 2 && parts[0] == "triggers":
+		if c.role != roleAdmin {
+			return httpResponse{}, forbidden
+		}
+		return done, a.setTrigger(ctx, c, parts[1], body)
 	case method == http.MethodPut:
 		if c.role != roleAdmin {
 			return httpResponse{}, forbidden
@@ -167,6 +177,12 @@ func (a *api) route(ctx context.Context, c caller, req httpEvent, body []byte) (
 		return a.claudeAccount(ctx)
 	case req.RawPath == "/integrations":
 		return a.integrations(ctx)
+	case req.RawPath == "/triggers":
+		return a.triggers(ctx)
+	case req.RawPath == "/artifacts":
+		return a.artifacts(ctx)
+	case req.RawPath == "/autofix":
+		return a.autofix()
 	}
 	return httpResponse{}, failure(http.StatusNotFound, "見つかりません")
 }
@@ -576,6 +592,13 @@ func (a *api) create(ctx context.Context, c caller, requestID string, body []byt
 			return httpResponse{}, err
 		}
 		in.TimeoutMinutes = settings.TimeoutMinutes
+	}
+	on, err := triggerEnabled(ctx, a.store, "web")
+	if err != nil {
+		return httpResponse{}, err
+	}
+	if !on {
+		return httpResponse{}, failure(http.StatusConflict, "Web チャットのトリガーが無効です")
 	}
 	res, err := a.ingest.accept(ctx, "web:"+requestID, Request{
 		SourceChannel:  "web",

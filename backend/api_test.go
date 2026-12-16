@@ -70,7 +70,7 @@ func TestAPIRefusesARequestWithoutAToken(t *testing.T) {
 
 func TestAPIRoles(t *testing.T) {
 	for name, req := range map[string]events.APIGatewayV2HTTPRequest{
-		"viewer creates":    apiRequest("POST", "/tasks", "", `{"repo":"o-ga09/sample","prompt":"x"}`),
+		"viewer creates":    apiRequest("POST", "/tasks", "viewer", `{"repo":"o-ga09/sample","prompt":"x"}`),
 		"viewer approves":   apiRequest("POST", "/tasks/task_1/approve", "viewer", approval()),
 		"approver settings": apiRequest("PUT", "/security", "approver", `{}`),
 	} {
@@ -148,7 +148,7 @@ func TestAPIDetailShowsTheArtifacts(t *testing.T) {
 	a, store, _, blobs := newAPI()
 	awaiting(store, blobs)
 	blobs["artifacts/task_1/test.log"] = []byte("time=2027-01-15T08:00:00Z level=INFO msg=tool\n--- FAIL: TestA (0s)\n--- PASS: TestA (0s)\nok  \texample\t1s\ntoken ghp_abcdefghijklmnopqrstuvwxyz\n")
-	res := call(t, a, apiRequest("GET", "/tasks/task_1", "", ""))
+	res := call(t, a, apiRequest("GET", "/tasks/task_1", "viewer", ""))
 	var out struct {
 		PatchSHA256 string              `json:"patchSha256"`
 		Files       []fileChange        `json:"files"`
@@ -178,7 +178,7 @@ func TestAPIListsAndCounts(t *testing.T) {
 	for _, id := range []string{"task_2", "task_10"} {
 		store.add(taskRecord{PK: "task#" + id, Status: statusFailed, Repo: "o-ga09/sample", UserPrompt: "x"})
 	}
-	res := call(t, a, apiRequest("GET", "/tasks", "", ""))
+	res := call(t, a, apiRequest("GET", "/tasks", "viewer", ""))
 	// The newest first, by number.
 	if strings.Index(res.Body, "task_10") > strings.Index(res.Body, `"task_2"`) || !strings.Contains(res.Body, `"successRate":0`) {
 		t.Errorf("body %s", res.Body)
@@ -191,7 +191,7 @@ func TestAPISavesSettings(t *testing.T) {
 	if res := call(t, a, apiRequest("PUT", "/security", "admin", good)); res.StatusCode != 204 {
 		t.Fatalf("status %d: %s", res.StatusCode, res.Body)
 	}
-	if res := call(t, a, apiRequest("GET", "/security", "", "")); !strings.Contains(res.Body, "a/**") {
+	if res := call(t, a, apiRequest("GET", "/security", "viewer", "")); !strings.Contains(res.Body, "a/**") {
 		t.Errorf("body %s", res.Body)
 	}
 	bad := strings.Replace(good, "a/**", "../x", 1)

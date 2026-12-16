@@ -97,10 +97,12 @@ func newLambdaIngest(cfg aws.Config) (*ingest, error) {
 	parameters := ssm.NewFromConfig(cfg)
 	names := map[string]string{secretGitHub: v["GITHUB_SECRET_PARAMETER"], secretSlack: v["SLACK_SECRET_PARAMETER"]}
 	var cache sync.Map
+	store := &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]}
 	return &ingest{
-		store: &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]},
-		queue: &sqsQueue{client: sqs.NewFromConfig(cfg), url: v["QUEUE_URL"]},
-		repos: strings.Split(v["ALLOWED_REPOS"], ","),
+		store:    store,
+		settings: store,
+		queue:    &sqsQueue{client: sqs.NewFromConfig(cfg), url: v["QUEUE_URL"]},
+		repos:    strings.Split(v["ALLOWED_REPOS"], ","),
 		secret: func(ctx context.Context, source string) (string, error) {
 			if s, ok := cache.Load(source); ok {
 				return s.(string), nil
@@ -142,7 +144,7 @@ func newLambdaAPI(cfg aws.Config) (*api, error) {
 			})
 			return err
 		},
-		ingest: &ingest{store: store, queue: queue, repos: repos, now: time.Now},
+		ingest: &ingest{store: store, settings: store, queue: queue, repos: repos, now: time.Now},
 		store:  store,
 		blobs:  &s3Blobs{client: s3.NewFromConfig(cfg), bucket: v["BUCKET_NAME"]},
 		config: apiConfig{

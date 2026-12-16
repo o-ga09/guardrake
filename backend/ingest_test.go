@@ -25,11 +25,12 @@ func sign(secret, body string) string {
 func newIngest() (*ingest, *fakeStore, *fakeQueue) {
 	store, queue := newFakeStore(), &fakeQueue{}
 	return &ingest{
-		store:  store,
-		queue:  queue,
-		repos:  []string{"o-ga09/sample"},
-		secret: func(_ context.Context, name string) (string, error) { return name + "-secret", nil },
-		now:    func() time.Time { return testNow },
+		store:    store,
+		queue:    queue,
+		settings: store,
+		repos:    []string{"o-ga09/sample"},
+		secret:   func(_ context.Context, name string) (string, error) { return name + "-secret", nil },
+		now:      func() time.Time { return testNow },
 	}, store, queue
 }
 
