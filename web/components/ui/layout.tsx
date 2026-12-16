@@ -49,3 +49,16 @@ export function Split({ main, side }: { main: ReactNode; side: ReactNode }) {
     </div>
   );
 }
+
+/** 見出しと入力欄を、画面の中央に縦横とも寄せて置く。 */
+export function Center({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-6 pb-16">
+      <div className="text-center">
+        <h2 className="text-title-xl">{title}</h2>
+        {description && <p className="mt-2 text-body text-text-muted">{description}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}

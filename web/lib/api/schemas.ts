@@ -25,7 +25,8 @@ export const sessionSchema = z.object({
   model: z.string(),
   slackChannel: z.string(),
   runningSandboxes: z.number(),
-  repositories: z.array(z.object({ name: z.string() })),
+  // branches は候補。バックエンドがまだ返さないので、無ければ空。
+  repositories: z.array(z.object({ name: z.string(), branches: z.array(z.string()).default([]) })),
 });
 export type Session = z.infer<typeof sessionSchema>;
 

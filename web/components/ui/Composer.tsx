@@ -8,7 +8,7 @@ import type { Permission } from "@/lib/api/schemas";
 import { cx } from "./cx";
 import { Icon, type IconName } from "./Icon";
 
-const permissions: Record<Permission, { label: string; description: string }> = {
+export const permissions: Record<Permission, { label: string; description: string }> = {
   ask: { label: "確認しながら編集", description: "変更を反映する前に、毎回承認を求めます" },
   auto_edit: { label: "自動で編集", description: "ファイルの編集は確認なしで反映します。コマンドは確認します" },
   plan: { label: "プランモード", description: "ファイルは変更せず、実行計画だけを作ります" },

@@ -23,7 +23,7 @@ pnpm build      # out/ に静的ファイルを書き出す
 
 応答の形は `lib/api/schemas.ts`(Zod)が定義します。バックエンドとモックの両方がこの形に合わせます。配置の手順は [infra/README.md](../infra/README.md) にあります。
 
-静的な書き出しのため、タスクの画面は `/tasks/detail?id=task_1` です。
+静的な書き出しのため、チャットの画面は `/chat/detail?id=task_1` です。新しいチャットは `/chat` です。
 
 ## 構成
 

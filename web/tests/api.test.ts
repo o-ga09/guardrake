@@ -54,7 +54,7 @@ describe("表示の形式", () => {
   });
 
   it("タスクの画面は ID をクエリで渡す", () => {
-    expect(taskHref("task_1")).toBe("/tasks/detail?id=task_1");
+    expect(taskHref("task_1")).toBe("/chat/detail?id=task_1");
   });
 
   it("サインイン後の戻り先は、このサイトの中に限る", () => {

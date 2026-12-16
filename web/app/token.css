@@ -109,6 +109,7 @@
   --container-main: 480px;
   --container-dialog: 480px;
   --container-message: 720px;
+  --container-chat: 1000px;
 
   /* 文字 */
   --text-title-xl: 24px;

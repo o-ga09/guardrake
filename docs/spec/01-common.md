@@ -5,9 +5,10 @@
 | 画面 | 仕様 | デザインのファイル(`project/`) |
 | --- | --- | --- |
 | ダッシュボード | [dashboard.md](screens/dashboard.md) | `Dashboard` |
-| 新規コーディングタスク | [new-task.md](screens/new-task.md) | `NewTask` |
-| タスクと履歴 | [history.md](screens/history.md) | `History` |
-| チャット | [chat.md](screens/chat.md) | `Main`(承認待ち)、`Chat-Running`、`Chat-Done`、`Chat-Failed`、`Chat-PermissionMenu` |
+| チャット(新しいチャットを含む) | [chat.md](screens/chat.md) | `Main`(承認待ち)、`Chat-Running`、`Chat-Done`、`Chat-Failed`、`Chat-Evidence`、`Chat-New`、`Chat-PermissionMenu` |
+| トリガー | - | `Triggers` |
+| Artifact | - | `Artifacts` |
+| PR 自動修正 | - | `AutoFix` |
 | サンドボックス設定 | [sandbox.md](screens/sandbox.md) | `Sandbox` |
 | 連携 | [integrations.md](screens/integrations.md) | `Integrations` |
 | セキュリティガード | [security.md](screens/security.md) | `Security` |
@@ -17,28 +18,31 @@
 
 ## ヘッダー(高さ 64px)
 
-- 左: 製品名「AGENT SANDBOX」、副題「go-linux ・ AWS サーバーレス」
+- 左: ロゴと製品名「AGENT SANDBOX」
 - 中央: 画面タイトルと説明。チャットでは「チャットセッション #番号 ・ リポジトリ:ブランチ」
-- 右: サンドボックスの稼働バッジ(チャット以外)、検索、通知(未読ドット)、ユーザー名とリージョン
+- 右: 検索、通知(承認待ちがあるときだけ未読ドット)
 - 検索の対象は、チャットでは「チャット、リポジトリ、タスク」、他の画面では「タスク、ログ、PR」
 
 ## 左サイドバー(幅 260px)
 
-1. 新規タスク
-2. ダッシュボード
-3. タスクと履歴(チャット画面でもここを選択中にする)
-4. サンドボックス設定
-5. 連携
-6. セキュリティガード
-7. 設定
-8. 接続リポジトリの一覧
-9. 下端: サンドボックスのイメージとバージョン、「シークレット: ホスト内でロック」
+1. ダッシュボード
+2. チャット(新しいチャットでも選択中にする)
+3. トリガー
+4. Artifact
+5. PR 自動修正
+6. サンドボックス設定
+7. 連携
+8. セキュリティガード
+9. 設定
+10. 接続リポジトリの一覧
+11. チャット画面だけ: チャット履歴(開いていないセッション)
+12. 下端: ユーザー名と権限、リージョン
 
 ダッシュボード以外の管理画面は、本文の先頭に「ダッシュボード / 画面名」のパンくずを置く。
 
 ## レイアウト
 
-- 3 ペイン構成: 左 260px、中央(可変)、右 320px(チャットのセッションコンテキスト)
+- 2 ペイン構成: 左 260px、中央(可変)。チャットの右ペインはない
 - 幅が足りないときは折り返す。モバイル向けのデザインはない。
 
 ## デザインシステム

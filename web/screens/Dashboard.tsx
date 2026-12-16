@@ -44,7 +44,7 @@ export function Dashboard() {
                 ) : (
                   <Card title="アクティブなタスク">
                     <Empty>
-                      アクティブなタスクはありません。<TextLink href="/tasks/new">新規タスクを作成する</TextLink>
+                      アクティブなタスクはありません。<TextLink href="/chat">新しいチャットを始める</TextLink>
                     </Empty>
                   </Card>
                 )
