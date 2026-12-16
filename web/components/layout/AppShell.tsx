@@ -215,8 +215,8 @@ export function AppShell({
             {children}
           </main>
           {footer && (
-            <div className="sticky bottom-0 border-t border-border bg-bg px-8 py-4">
-              <div className="mx-auto w-full max-w-chat">{footer}</div>
+            <div className="sticky bottom-0 border-t border-border bg-bg">
+              <div className="mx-auto w-full max-w-chat px-8 py-4">{footer}</div>
             </div>
           )}
         </div>

@@ -78,6 +78,7 @@ export function Composer({
             {chip.label}
           </span>
         ))}
+        <span className="flex-1" />
         <select
           aria-label="権限レベル"
           title={permissions[permission].description}
@@ -93,7 +94,6 @@ export function Composer({
             </option>
           ))}
         </select>
-        <span className="flex-1" />
         <button
           type="submit"
           disabled={disabled || !text.trim()}
@@ -103,9 +103,6 @@ export function Composer({
           <Icon name="send" />
         </button>
       </div>
-      <p className={cx("text-caption", permission === "bypass" ? "text-danger-text" : "text-text-muted")}>
-        {permissions[permission].description}。どの権限でも、PR の作成には承認が必要です。権限レベルは、まだ実行に反映されません。
-      </p>
     </form>
   );
 }

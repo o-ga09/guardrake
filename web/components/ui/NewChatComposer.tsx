@@ -45,7 +45,7 @@ export function NewChatComposer({
   return (
     <form
       onSubmit={submit}
-      className="flex w-full max-w-message flex-col gap-3 rounded-lg border border-border-control bg-surface-raised px-4 py-3 md:max-w-chat"
+      className="flex w-full max-w-message flex-col gap-3 rounded-lg border border-border-control bg-surface-raised px-4 py-3"
     >
       <div className="flex flex-wrap items-center gap-2">
         <select aria-label="リポジトリ" className={cx(control, "border-primary-text bg-primary-tint font-mono text-primary-text")} {...register("repo")}>
