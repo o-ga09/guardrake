@@ -67,7 +67,7 @@ export function NewChatComposer({
         rows={3}
         aria-label="エージェントへの依頼"
         placeholder="どんな作業をしますか?"
-        className="w-full resize-none bg-transparent text-body placeholder:text-text-muted"
+        className="w-full resize-none bg-transparent text-body outline-none placeholder:text-text-muted"
         onKeyDown={(e) => {
           // 日本語変換を確定する Enter では送らない。
           if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.nativeEvent.isComposing || e.keyCode === 229) return;

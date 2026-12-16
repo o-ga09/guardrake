@@ -29,7 +29,7 @@ export function SessionTabs({ current }: { current: string }) {
   const ids = current === "new" || open.includes(current) ? open : [...open, current];
 
   return (
-    <div role="tablist" aria-label="チャットセッション" className="flex items-end gap-1 overflow-x-auto border-b border-border bg-surface px-8 pt-2">
+    <div role="tablist" aria-label="チャットセッション" className="flex flex-none items-end gap-1 overflow-x-auto border-b border-border bg-surface px-8 pt-2">
       {ids.map((id) => (
         <div
           key={id}

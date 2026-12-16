@@ -60,7 +60,7 @@ export function Composer({
         rows={2}
         aria-label="エージェントへの依頼"
         placeholder="バグ修正・機能追加・テスト実行を依頼します…(Enter で送信、Shift+Enter で改行)"
-        className="w-full resize-none bg-transparent text-body placeholder:text-text-muted"
+        className="w-full resize-none bg-transparent text-body outline-none placeholder:text-text-muted"
         onKeyDown={onKeyDown}
         {...register("text")}
       />

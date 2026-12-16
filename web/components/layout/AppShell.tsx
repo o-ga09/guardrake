@@ -112,8 +112,8 @@ export function AppShell({
   const firstAwaiting = awaitingList[0]?.id;
 
   return (
-    <div className="flex min-h-screen flex-col">
-      <header className="flex min-h-header flex-wrap items-center border-b border-border bg-surface">
+    <div className="flex min-h-screen flex-col md:h-screen">
+      <header className="flex min-h-header flex-none flex-wrap items-center border-b border-border bg-surface">
         <div className="flex h-header w-sidebar flex-none items-center gap-3 border-r border-border px-5">
           <span className="text-primary-text">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="size-8">
@@ -154,8 +154,9 @@ export function AppShell({
         </div>
       </header>
 
-      <div className="flex flex-1 flex-wrap items-stretch">
-        <nav aria-label="メインメニュー" className="flex w-sidebar grow flex-col gap-1 border-r border-border bg-surface p-4 md:grow-0">
+      {/* 広い画面では、サイドバーと本文がそれぞれスクロールする。 */}
+      <div className="flex flex-1 flex-col items-stretch md:min-h-0 md:flex-row">
+        <nav aria-label="メインメニュー" className="flex w-full flex-col gap-1 border-r border-border bg-surface p-4 md:w-sidebar md:flex-none md:overflow-y-auto">
           {nav.map((item) => (
             <Link
               key={item.href}
@@ -186,7 +187,7 @@ export function AppShell({
           </div>
           {chat && <History current={chat} />}
           {session && (
-            <div className="mt-auto flex flex-col gap-3 border-t border-border pt-3">
+            <div className="sticky bottom-0 mt-auto flex flex-col gap-3 border-t border-border bg-surface pt-3">
               <div className="flex items-center gap-3 px-3">
                 <Avatar initials={session.user.initials} src={picture} />
                 <span className="min-w-0">
@@ -203,8 +204,9 @@ export function AppShell({
           )}
         </nav>
 
-        <div className="flex min-w-0 grow-2 basis-main flex-col">
+        <div className="flex min-w-0 flex-1 flex-col md:min-h-0">
           {chat && <SessionTabs current={chat} />}
+          <div className="flex flex-1 flex-col md:min-h-0 md:overflow-y-auto">
           <main className={cx("flex min-w-0 flex-1 flex-col gap-4", chat ? "mx-auto w-full max-w-chat px-8 py-6" : "p-6")}>
             {breadcrumb && (
               <nav aria-label="パンくず" className="flex gap-2 text-body text-text-muted">
@@ -222,6 +224,7 @@ export function AppShell({
               <div className="mx-auto w-full max-w-chat px-8 py-4">{footer}</div>
             </div>
           )}
+          </div>
         </div>
       </div>
     </div>
