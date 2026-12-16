@@ -38,6 +38,8 @@ var githubTrusted = []string{"OWNER", "MEMBER", "COLLABORATOR"}
 type ingest struct {
 	store taskStore
 	queue queue
+	// settings tells which triggers are on. Without it, all are.
+	settings settingReader
 	// repos are the repositories a task may work on.
 	repos []string
 	// secret returns the signing secret of a source.
@@ -191,6 +193,13 @@ func (i *ingest) slack(ctx context.Context, headers map[string]string, body []by
 // again.
 func (i *ingest) accept(ctx context.Context, delivery string, r Request) (_ httpResponse, err error) {
 	if r.UserPrompt == "" || !slices.Contains(i.repos, r.SourceMetadata.Repo) {
+		return reply(http.StatusOK, "ignored"), nil
+	}
+	on, err := triggerEnabled(ctx, i.settings, r.SourceChannel)
+	if err != nil {
+		return httpResponse{}, err
+	}
+	if !on {
 		return reply(http.StatusOK, "ignored"), nil
 	}
 	first, err := i.store.Claim(ctx, delivery)

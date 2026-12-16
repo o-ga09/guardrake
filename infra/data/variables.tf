@@ -24,3 +24,9 @@ variable "state_bucket" {
   type        = string
   description = "Bucket of the states of the stacks below this one."
 }
+
+variable "google_client_id" {
+  type        = string
+  description = "Client ID of the OAuth client of Google. Empty keeps Google out of the sign-in. Its secret is read from SSM (see google_secret_parameter)."
+  default     = ""
+}
