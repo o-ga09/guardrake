@@ -1,6 +1,6 @@
 // 画面デザインのサンプル値をもとにしたモックのデータ。
 // モデル、版、メモリは docs/spec/02-architecture.md の値にしている。
-import type { Preferences, SandboxSettings, SecuritySettings, Task, TaskStatus } from "../api/schemas";
+import type { Artifact, Autofix, Preferences, SandboxSettings, SecuritySettings, Task, TaskStatus, Trigger } from "../api/schemas";
 
 export const model = "Vertex AI Gemini Neon";
 export const image = "go-linux v0.1.1";
@@ -177,3 +177,33 @@ export const defaultPreferences: Preferences = {
   notifyCompleted: false,
   logRetentionDays: 30,
 };
+
+export function seedTriggers(): Trigger[] {
+  return [
+    { id: "web", name: "Web チャット", icon: "chat", condition: "画面の「新しいチャット」からの依頼", kinds: ["coding", "research"], lastRunAt: at(0, "10:05:00"), enabled: true },
+    { id: "slack", name: "Slack メンション", icon: "bell", condition: "#dev-alerts と DM での @agent-sandbox", kinds: ["coding", "research"], lastRunAt: at(0, "09:12:00"), enabled: true },
+    { id: "github", name: "GitHub Webhook", icon: "branch", condition: "Issue への agent ラベルの付与", kinds: ["coding"], lastRunAt: at(1, "17:03:00"), enabled: true },
+    { id: "schedule", name: "定期実行", icon: "calendar", condition: "毎日 02:00、毎週月曜 10:00 など(JST)", kinds: ["coding", "research"], lastRunAt: at(0, "02:00:00"), enabled: true },
+    { id: "datadog", name: "Datadog アラート", icon: "alert", condition: "team:user-service の monitor、P2 以上", kinds: ["research"], lastRunAt: at(0, "03:14:00"), enabled: true },
+    { id: "webhook", name: "汎用 Webhook", icon: "link", condition: "POST /hooks/{id}(HMAC 署名つき)", kinds: ["research"], lastRunAt: null, enabled: false },
+  ];
+}
+
+export function seedArtifacts(): Artifact[] {
+  return [
+    { id: "art_1", kind: "report", title: "user-service のエラー率上昇(03:14 のアラート)", version: 3, source: "タスク #146 ・ Datadog アラート", updatedAt: at(0, "03:21:00") },
+    { id: "art_2", kind: "evidence", title: "ページネーション修正前後の一覧画面", version: 1, source: "タスク #142 ・ Web チャット", updatedAt: at(0, "09:42:30") },
+    { id: "art_3", kind: "diagram", title: "認証フローのシーケンス図", version: 2, source: "タスク #140 ・ Slack メンション", updatedAt: at(1, "16:40:00") },
+    { id: "art_4", kind: "log", title: "テスト失敗時のサンドボックスログ", version: 1, source: "タスク #139 ・ GitHub Webhook", updatedAt: at(1, "11:09:00") },
+    { id: "art_5", kind: "report", title: "依存関係の更新レポート", version: 1, source: "タスク #137 ・ 定期実行", updatedAt: at(2, "10:12:00") },
+  ];
+}
+
+export function seedAutofix(): Autofix[] {
+  return [
+    { id: "fix_321", number: 321, title: "ページネーションの offset 計算と入力ガードレールを修正", branch: "agent/fix-pagination", reason: "CI 失敗(lint)", status: "awaiting_approval", attempt: 1, maxAttempts: 3, updatedAt: at(0, "10:02:00") },
+    { id: "fix_318", number: 318, title: "認証バリデーションを更新", branch: "agent/update-auth-validation", reason: "レビュー指摘 2 件", status: "fixing", attempt: 1, maxAttempts: 3, updatedAt: at(0, "10:11:00") },
+    { id: "fix_315", number: 315, title: "DB マイグレーションの整理", branch: "agent/tidy-migrations", reason: "CI 失敗(テスト)", status: "limit_reached", attempt: 3, maxAttempts: 3, updatedAt: at(1, "15:30:00") },
+    { id: "fix_312", number: 312, title: "ヘルスチェックのエンドポイントを追加", branch: "agent/add-healthcheck", reason: "CI 失敗(ビルド)", status: "applied", attempt: 2, maxAttempts: 3, updatedAt: at(2, "13:20:00") },
+  ];
+}

@@ -14,7 +14,7 @@ import { Tabs } from "@/components/ui/Tabs";
 import { Code, Heading, Text, TextLink } from "@/components/ui/Text";
 import { useDashboard, useIntegrations, useSession, useTask, useTasks } from "@/lib/api/hooks";
 import type { Dashboard as DashboardData, Session, Task } from "@/lib/api/schemas";
-import { duration, gigabytes, percent, sandboxLabels, statusLabels, taskHref, taskNumber } from "@/lib/format";
+import { duration, percent, sandboxLabels, statusLabels, taskHref, taskNumber } from "@/lib/format";
 import { QueryState } from "./shared/QueryState";
 import { TaskActions } from "./shared/TaskActions";
 
@@ -36,7 +36,7 @@ export function Dashboard() {
       <QueryState query={dashboard}>
         {(data) => (
           <>
-            <Stats data={data} task={task.data} model={session.data?.model} />
+            <Stats data={data} model={session.data?.model} />
             <Split
               main={
                 data.activeTaskId ? (
@@ -63,21 +63,10 @@ export function Dashboard() {
   );
 }
 
-function Stats({ data, task, model }: { data: DashboardData; task?: Task; model?: string }) {
+function Stats({ data, model }: { data: DashboardData; model?: string }) {
   const [first] = data.awaiting;
   return (
     <Grid kind="stats">
-      <StatCard
-        icon="box"
-        tone="success"
-        label="アクティブなサンドボックス"
-        value={task ? sandboxLabels[task.status] : "なし"}
-        caption={
-          task
-            ? `${task.sandbox.id} ・ メモリ ${gigabytes(task.sandbox.memoryMiB)} / ${gigabytes(task.sandbox.memoryLimitMiB)} GB`
-            : undefined
-        }
-      />
       <StatCard
         icon="clock"
         tone="warning"

@@ -196,3 +196,43 @@ export const settingsSchema = z.object({
   ),
 });
 export type Settings = z.infer<typeof settingsSchema>;
+
+export const triggerSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  icon: z.enum(["chat", "bell", "branch", "calendar", "alert", "link"]),
+  /** 起動のきっかけ。 */
+  condition: z.string(),
+  /** 起動するタスクの種類。 */
+  kinds: z.array(z.enum(["coding", "research"])),
+  /** 最終起動。未使用なら null。 */
+  lastRunAt: z.string().nullable(),
+  enabled: z.boolean(),
+});
+export type Trigger = z.infer<typeof triggerSchema>;
+export const triggersSchema = z.array(triggerSchema);
+
+export const artifactSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["report", "evidence", "diagram", "log"]),
+  title: z.string(),
+  version: z.number().int().positive(),
+  source: z.string(),
+  updatedAt: z.string(),
+});
+export type Artifact = z.infer<typeof artifactSchema>;
+export const artifactsSchema = z.array(artifactSchema);
+
+export const autofixSchema = z.object({
+  id: z.string(),
+  number: z.number().int(),
+  title: z.string(),
+  branch: z.string(),
+  reason: z.string(),
+  status: z.enum(["awaiting_approval", "fixing", "limit_reached", "applied", "discarded"]),
+  attempt: z.number().int(),
+  maxAttempts: z.number().int(),
+  updatedAt: z.string(),
+});
+export type Autofix = z.infer<typeof autofixSchema>;
+export const autofixListSchema = z.array(autofixSchema);
