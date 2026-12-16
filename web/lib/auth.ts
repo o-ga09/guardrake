@@ -26,21 +26,29 @@ export function returnPath(state: unknown): string {
     : "/";
 }
 
-const toSignIn = async () => (await userManager()).signinRedirect({ state: location.pathname + location.search });
+export type SignInState = "ready" | "login" | "redirect";
 
-/** サインイン済みなら true。そうでなければサインイン画面へ移る。 */
-export async function signIn(): Promise<boolean> {
-  if (!authEnabled) return true;
+/** ready: サインイン済み。login: ログイン画面を出す。redirect: 画面を移動中。 */
+export async function signIn(): Promise<SignInState> {
+  if (!authEnabled) return "ready";
   const users = await userManager();
   const params = new URLSearchParams(location.search);
   if (params.has("state") && (params.has("code") || params.has("error"))) {
     const user = await users.signinRedirectCallback();
     location.replace(returnPath(user.state));
-    return false;
+    return "redirect";
   }
-  if (await accessToken()) return true;
-  await toSignIn();
-  return false;
+  return (await accessToken()) ? "ready" : "login";
+}
+
+/** ログイン画面のボタン。サインイン画面へ移る。 */
+export async function startSignIn() {
+  if (!authEnabled) return location.assign("/");
+  const [users, config] = await Promise.all([userManager(), loadConfig()]);
+  await users.signinRedirect({
+    state: location.pathname + location.search,
+    extraQueryParams: config.identityProvider ? { identity_provider: config.identityProvider } : undefined,
+  });
 }
 
 /** 期限が切れていれば更新する。取れなければ undefined。 */

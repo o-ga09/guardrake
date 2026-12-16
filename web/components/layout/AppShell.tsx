@@ -72,7 +72,7 @@ function History({ current }: { current: string }) {
       <p className="px-3 text-caption text-text-muted">チャット履歴</p>
       {shown.length === 0 && <p className="px-3 text-body-sm text-text-muted">該当するチャットはありません。</p>}
       {shown.map((t) => (
-        <Link key={t.id} href={taskHref(t.id)} className="flex min-h-nav flex-col justify-center rounded-md px-3 py-1.5 hover:bg-surface-raised">
+        <Link key={t.id} href={taskHref(t.id)} className="flex min-h-nav flex-col justify-center rounded-md px-3 py-1 hover:bg-surface-raised">
           <span className="truncate text-body-sm">{t.title}</span>
           <span className="font-mono text-code-sm text-text-muted">
             {taskNumber(t.id)} ・ {statusLabels[t.status].label}
@@ -149,7 +149,7 @@ export function AppShell({
             className="relative grid size-control place-items-center rounded-md hover:bg-surface-raised"
           >
             <Icon name="bell" />
-            {awaiting > 0 && <span aria-hidden="true" className="absolute top-1.5 right-1.5 size-2 rounded-pill border-2 border-surface bg-primary box-content" />}
+            {awaiting > 0 && <span aria-hidden="true" className="absolute top-1 right-1 size-2 rounded-pill border-2 border-surface bg-primary box-content" />}
           </Link>
         </div>
       </header>

@@ -102,6 +102,7 @@
   --spacing-control: 36px;
   --spacing-nav: 40px;
   --spacing-header: 64px;
+  --spacing-cta: 48px;
   --spacing-sidebar: 260px;
   --spacing-aside: 320px;
   --container-stat: 200px;
@@ -110,6 +111,9 @@
   --container-dialog: 480px;
   --container-message: 720px;
   --container-chat: 1032px;
+  --container-panel: 440px;
+  --container-hero: 640px;
+  --container-form: 360px;
 
   /* 文字 */
   --text-title-xl: 24px;

@@ -62,7 +62,7 @@ export function SessionTabs({ current }: { current: string }) {
         aria-label="新しいチャット"
         href="/chat"
         className={cx(
-          "-mb-px flex h-nav flex-none items-center rounded-t-md border border-b-0 pr-3.5 pl-3",
+          "-mb-px flex h-nav flex-none items-center rounded-t-md border border-b-0 pr-4 pl-3",
           current === "new" ? "border-border bg-bg text-text" : "border-transparent text-primary-text",
         )}
       >

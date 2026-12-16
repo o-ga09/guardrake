@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | ダッシュボード | [dashboard.md](screens/dashboard.md) | `Dashboard` |
 | チャット(新しいチャットを含む) | [chat.md](screens/chat.md) | `Main`(承認待ち)、`Chat-Running`、`Chat-Done`、`Chat-Failed`、`Chat-Evidence`、`Chat-New`、`Chat-PermissionMenu` |
+| ログイン | - | `Login` |
 | トリガー | - | `Triggers` |
 | Artifact | - | `Artifacts` |
 | PR 自動修正 | - | `AutoFix` |
