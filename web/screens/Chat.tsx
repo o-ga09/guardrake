@@ -10,11 +10,10 @@ import { DiffView } from "@/components/ui/DiffView";
 import { Empty, ErrorMessage } from "@/components/ui/Feedback";
 import { LogConsole } from "@/components/ui/LogConsole";
 import { Row, Stack } from "@/components/ui/layout";
-import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Code, List, Text } from "@/components/ui/Text";
 import { useSendMessage, useSession, useTask } from "@/lib/api/hooks";
 import type { Session, Task } from "@/lib/api/schemas";
-import { clock, statusLabels, taskNumber } from "@/lib/format";
+import { clock, statusLabels } from "@/lib/format";
 import { QueryState } from "./shared/QueryState";
 import { TaskActions } from "./shared/TaskActions";
 import { useTimezone } from "./shared/useTimezone";
@@ -31,8 +30,7 @@ export function Chat({ taskId }: { taskId: string }) {
   return (
     <AppShell
       chat={taskId}
-      title={`チャットセッション ${taskNumber(taskId)}`}
-      description={data && `${data.repo.split("/").pop()}:${data.branch}`}
+      title="チャット"
       footer={
         <Stack gap={2}>
           {send.error && <ErrorMessage message={`送信できませんでした。${send.error.message}`} />}
@@ -61,10 +59,6 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
 
   return (
     <Stack gap={4}>
-      <Row>
-        <StatusBadge status={task.status} />
-      </Row>
-
       <ChatMessage role="user" time={time(task.requestedAt)}>
         <Prose>{task.prompt}</Prose>
       </ChatMessage>

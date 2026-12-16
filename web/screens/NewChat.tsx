@@ -33,7 +33,7 @@ export function NewChat() {
     );
 
   return (
-    <AppShell chat="new" title="新しいチャット">
+    <AppShell chat="new" title="チャット">
       <QueryState query={session}>
         {(data) => (
           <Center title="何を依頼しますか?" description="開発・修正・調査をエージェントに任せます。Pull Request は承認後に作成されます。">

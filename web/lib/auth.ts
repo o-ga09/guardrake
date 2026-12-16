@@ -13,7 +13,7 @@ function userManager() {
         client_id: config.clientId,
         redirect_uri: `${location.origin}/`,
         response_type: "code",
-        scope: "openid",
+        scope: "openid profile",
         userStore: new WebStorageStateStore({ store: sessionStorage }),
       }),
   ));
@@ -50,6 +50,23 @@ export async function accessToken(): Promise<string | undefined> {
   let user = await users.getUser();
   if (user?.expired) user = await users.signinSilent().catch(() => null);
   return user?.access_token;
+}
+
+/** プロフィール画像の URL。https だけを通す。 */
+export function safePictureUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    return new URL(value).protocol === "https:" ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** サインインしたアカウント(Google など)のプロフィール画像。無ければ undefined。 */
+export async function userPicture(): Promise<string | undefined> {
+  if (!authEnabled) return undefined;
+  const user = await (await userManager()).getUser();
+  return safePictureUrl(user?.profile.picture);
 }
 
 export async function signOut() {

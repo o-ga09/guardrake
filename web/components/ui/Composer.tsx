@@ -83,7 +83,7 @@ export function Composer({
           aria-label="権限レベル"
           title={permissions[permission].description}
           className={cx(
-            "h-chip rounded-sm border bg-surface px-2 text-caption",
+            "h-control rounded-md border bg-surface px-2 text-caption",
             permission === "bypass" ? "border-danger-text text-danger-text" : "border-border-control",
           )}
           {...register("permission")}

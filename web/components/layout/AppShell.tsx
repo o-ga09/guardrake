@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useDashboard, useSession, useTasks } from "@/lib/api/hooks";
 import { statusLabels, taskHref, taskNumber } from "@/lib/format";
 import { matches, setSearch, useSearch } from "@/lib/search";
 import { sessions } from "@/lib/store";
-import { signOut } from "@/lib/auth";
+import { signOut, userPicture } from "@/lib/auth";
 import { authEnabled } from "@/lib/config";
+import { Avatar } from "../ui/Avatar";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/cx";
 import { Icon, type IconName } from "../ui/Icon";
@@ -102,6 +103,10 @@ export function AppShell({
   const pathname = usePathname();
   const current = currentNav(pathname);
   const { data: session } = useSession();
+  const [picture, setPicture] = useState<string>();
+  useEffect(() => {
+    void userPicture().then(setPicture, () => undefined);
+  }, []);
   const awaitingList = useDashboard().data?.awaiting ?? [];
   const awaiting = awaitingList.length;
   const firstAwaiting = awaitingList[0]?.id;
@@ -183,9 +188,7 @@ export function AppShell({
           {session && (
             <div className="mt-auto flex flex-col gap-3 border-t border-border pt-3">
               <div className="flex items-center gap-3 px-3">
-                <span aria-hidden="true" className="grid size-control flex-none place-items-center rounded-pill bg-violet-tint text-caption text-violet-text">
-                  {session.user.initials}
-                </span>
+                <Avatar initials={session.user.initials} src={picture} />
                 <span className="min-w-0">
                   <span className="block truncate text-body-strong">{session.user.name}</span>
                   <span className="block truncate text-caption text-text-muted">管理者 ・ {session.region}</span>

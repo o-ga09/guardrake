@@ -18,7 +18,7 @@ const schema = z.object({
 });
 export type NewChatValues = { repo: string; branch: string; prompt: string; permission: Permission };
 
-const control = "h-control-sm rounded-sm border border-border-control bg-surface px-2 text-body-sm";
+const control = "h-control rounded-md border border-border-control bg-surface px-2 text-body-sm";
 
 /** 新しいチャットの入力欄。Enter は改行で、⌘(Ctrl)+Enter で送る。 */
 export function NewChatComposer({

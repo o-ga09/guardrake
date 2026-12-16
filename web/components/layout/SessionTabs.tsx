@@ -59,14 +59,14 @@ export function SessionTabs({ current }: { current: string }) {
       <Link
         role="tab"
         aria-selected={current === "new"}
+        aria-label="新しいチャット"
         href="/chat"
         className={cx(
-          "-mb-px flex h-nav flex-none items-center gap-2 rounded-t-md border border-b-0 px-3 text-body-sm font-medium",
+          "-mb-px flex h-nav flex-none items-center rounded-t-md border border-b-0 pr-3.5 pl-3",
           current === "new" ? "border-border bg-bg text-text" : "border-transparent text-primary-text",
         )}
       >
         <Icon name="plus" small />
-        新しいチャット
       </Link>
     </div>
   );

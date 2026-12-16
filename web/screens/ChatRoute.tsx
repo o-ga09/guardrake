@@ -11,7 +11,7 @@ export function ChatRoute() {
   const id = useSearchParams().get("id");
   if (id) return <Chat key={id} taskId={id} />;
   return (
-    <AppShell chat="new" title="チャットセッション">
+    <AppShell chat="new" title="チャット">
       <Empty>
         チャットが指定されていません。<TextLink href="/chat">新しいチャットを開く</TextLink>
       </Empty>
