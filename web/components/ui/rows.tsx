@@ -57,3 +57,15 @@ export function SettingRow({ title, description, children }: { title: string; de
     </div>
   );
 }
+
+/** 表の行頭に置く、アイコンつきの名前。 */
+export function NameCell({ icon, children }: { icon: IconName; children: string }) {
+  return (
+    <span className="flex items-center gap-3 text-body-strong">
+      <span className="grid size-control shrink-0 place-items-center rounded-md border border-border bg-surface">
+        <Icon name={icon} small />
+      </span>
+      {children}
+    </span>
+  );
+}

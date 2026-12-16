@@ -20,6 +20,9 @@ export const useClaude = () =>
 export const useIntegrations = () => useQuery({ queryKey: ["integrations"], queryFn: api.integrations });
 export const useSandbox = () => useQuery({ queryKey: ["sandbox"], queryFn: api.sandbox });
 export const useSecurity = () => useQuery({ queryKey: ["security"], queryFn: api.security });
+export const useTriggers = () => useQuery({ queryKey: ["triggers"], queryFn: api.triggers });
+export const useArtifacts = () => useQuery({ queryKey: ["artifacts"], queryFn: api.artifacts });
+export const useAutofix = () => useQuery({ queryKey: ["autofix"], queryFn: api.autofix });
 export const useSettings = () => useQuery({ queryKey: ["settings"], queryFn: api.settings });
 
 export const useTasks = (filter: TaskFilter) =>
@@ -53,6 +56,7 @@ function useWrite<T, R>(mutationFn: (input: T) => Promise<R>) {
   return useMutation({ mutationFn, onSuccess: () => client.invalidateQueries() });
 }
 
+export const useSetTrigger = () => useWrite(api.setTrigger);
 export const useCreateTask = () => useWrite(api.createTask);
 export const useApproveTask = () => useWrite(api.approveTask);
 export const useRetryTask = () => useWrite(api.retryTask);

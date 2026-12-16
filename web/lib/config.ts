@@ -8,6 +8,8 @@ const configSchema = z.object({
   authority: z.string(),
   clientId: z.string(),
   cognitoDomain: z.string(),
+  /** ログイン画面のボタンで直接開く外部の IdP(例: "Google")。無ければ Cognito の画面を開く。 */
+  identityProvider: z.string().optional(),
 });
 export type Config = z.infer<typeof configSchema>;
 

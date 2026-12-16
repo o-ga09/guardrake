@@ -4,7 +4,7 @@ import { http, HttpResponse } from "msw";
 import { z } from "zod";
 import { createTaskSchema, messageSchema } from "../api/requests";
 import { preferencesSchema, sandboxSettingsSchema, securitySettingsSchema } from "../api/schemas";
-import { at, image, memoryLimitMiB, model, repositories } from "./data";
+import { at, image, memoryLimitMiB, model, repositories, seedArtifacts, seedAutofix, seedTriggers } from "./data";
 import { createStore, MockError, type Store } from "./store";
 
 const region = "ap-northeast-1(東京)";
@@ -25,6 +25,7 @@ async function respond(body: () => unknown | Promise<unknown>): Promise<Response
 }
 
 export function createHandlers(store: Store = createStore()) {
+  const triggers = seedTriggers();
   const running = () => store.all().filter((t) => t.status === "running" || t.status === "testing");
 
   return [
@@ -84,6 +85,16 @@ export function createHandlers(store: Store = createStore()) {
         }
       }),
     ),
+    http.get("*/api/triggers", () => respond(() => triggers)),
+    http.put<{ id: string }>("*/api/triggers/:id", ({ params, request }) =>
+      respond(async () => {
+        const trigger = triggers.find((t) => t.id === params.id);
+        if (!trigger) throw new MockError(404, "not found");
+        trigger.enabled = z.object({ enabled: z.boolean() }).parse(await request.json()).enabled;
+      }),
+    ),
+    http.get("*/api/artifacts", () => respond(() => seedArtifacts())),
+    http.get("*/api/autofix", () => respond(() => seedAutofix())),
     http.get("*/api/sandbox", () =>
       respond(() => ({
         settings: store.settings.sandbox,

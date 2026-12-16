@@ -8,7 +8,7 @@ import type { Permission } from "@/lib/api/schemas";
 import { cx } from "./cx";
 import { Icon, type IconName } from "./Icon";
 
-const permissions: Record<Permission, { label: string; description: string }> = {
+export const permissions: Record<Permission, { label: string; description: string }> = {
   ask: { label: "確認しながら編集", description: "変更を反映する前に、毎回承認を求めます" },
   auto_edit: { label: "自動で編集", description: "ファイルの編集は確認なしで反映します。コマンドは確認します" },
   plan: { label: "プランモード", description: "ファイルは変更せず、実行計画だけを作ります" },
@@ -60,7 +60,7 @@ export function Composer({
         rows={2}
         aria-label="エージェントへの依頼"
         placeholder="バグ修正・機能追加・テスト実行を依頼します…(Enter で送信、Shift+Enter で改行)"
-        className="w-full resize-none bg-transparent text-body placeholder:text-text-muted"
+        className="w-full resize-none bg-transparent text-body outline-none placeholder:text-text-muted"
         onKeyDown={onKeyDown}
         {...register("text")}
       />
@@ -78,11 +78,12 @@ export function Composer({
             {chip.label}
           </span>
         ))}
+        <span className="flex-1" />
         <select
           aria-label="権限レベル"
           title={permissions[permission].description}
           className={cx(
-            "h-chip rounded-sm border bg-surface px-2 text-caption",
+            "h-control rounded-md border bg-surface px-2 text-caption",
             permission === "bypass" ? "border-danger-text text-danger-text" : "border-border-control",
           )}
           {...register("permission")}
@@ -93,7 +94,6 @@ export function Composer({
             </option>
           ))}
         </select>
-        <span className="flex-1" />
         <button
           type="submit"
           disabled={disabled || !text.trim()}
@@ -103,9 +103,6 @@ export function Composer({
           <Icon name="send" />
         </button>
       </div>
-      <p className={cx("text-caption", permission === "bypass" ? "text-danger-text" : "text-text-muted")}>
-        {permissions[permission].description}。どの権限でも、PR の作成には承認が必要です。権限レベルは、まだ実行に反映されません。
-      </p>
     </form>
   );
 }

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "@/lib/api/client";
 import { pathsSchema } from "@/lib/paths";
 import { dateTime, duration, taskHref } from "@/lib/format";
-import { returnPath } from "@/lib/auth";
+import { returnPath, safePictureUrl } from "@/lib/auth";
 import { createTaskSchema } from "@/lib/api/requests";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -54,13 +54,20 @@ describe("表示の形式", () => {
   });
 
   it("タスクの画面は ID をクエリで渡す", () => {
-    expect(taskHref("task_1")).toBe("/tasks/detail?id=task_1");
+    expect(taskHref("task_1")).toBe("/chat/detail?id=task_1");
   });
 
   it("サインイン後の戻り先は、このサイトの中に限る", () => {
     expect(returnPath("/tasks?page=2")).toBe("/tasks?page=2");
     for (const state of ["//evil.example", "/\\evil.example", "https://evil.example", undefined]) {
       expect(returnPath(state)).toBe("/");
+    }
+  });
+
+  it("プロフィール画像は https の URL だけを使う", () => {
+    expect(safePictureUrl("https://lh3.googleusercontent.com/a/x=s96-c")).toBe("https://lh3.googleusercontent.com/a/x=s96-c");
+    for (const value of ["http://example.com/a.png", "javascript:alert(1)", "data:image/png;base64,AA", "not a url", 1, undefined]) {
+      expect(safePictureUrl(value)).toBeUndefined();
     }
   });
 

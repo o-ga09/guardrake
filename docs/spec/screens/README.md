@@ -9,9 +9,7 @@
 | 画面 | 仕様 | 役割 |
 | --- | --- | --- |
 | ダッシュボード | [dashboard.md](dashboard.md) | 全体の状況とアクティブなタスクの確認、承認 |
-| 新規コーディングタスク | [new-task.md](new-task.md) | タスクの依頼 |
-| タスクと履歴 | [history.md](history.md) | タスクの一覧と絞り込み |
-| チャット | [chat.md](chat.md) | 対話、実行ログと差分の確認、承認 |
+| チャット | [chat.md](chat.md) | 依頼、対話、実行ログと差分の確認、承認 |
 | サンドボックス設定 | [sandbox.md](sandbox.md) | 実行環境と上限の設定 |
 | 連携 | [integrations.md](integrations.md) | 接続先の管理 |
 | セキュリティガード | [security.md](security.md) | 安全装置と監査ログ |
@@ -23,10 +21,9 @@
 
 ```mermaid
 flowchart LR
-    dash[ダッシュボード] --> new[新規コーディングタスク]
-    hist[タスクと履歴] --> new
-    new -->|タスクを開始| chat[チャット]
-    hist -->|行を選ぶ| chat
+    dash[ダッシュボード] --> chat[チャット]
+    new[新しいチャット] -->|依頼を送る| chat
+    hist[サイドバーのチャット履歴] -->|項目を選ぶ| chat
     chat -->|承認して PR を作成| pr[GitHub の PR]
 ```
 

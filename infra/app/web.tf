@@ -7,7 +7,8 @@ locals {
     # The static export of Next.js has inline scripts.
     "script-src 'self' 'unsafe-inline'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data:",
+    # The profile picture of a Google account.
+    "img-src 'self' data: https://lh3.googleusercontent.com",
     "connect-src 'self' ${local.api_url} https://cognito-idp.${var.aws_region}.amazonaws.com ${local.data.user_pool.domain}",
     "object-src 'none'",
     "base-uri 'self'",

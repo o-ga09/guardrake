@@ -42,7 +42,7 @@ resource "aws_cognito_user_pool_client" "web" {
   generate_secret                      = false
   allowed_oauth_flows_user_pool_client = true
   allowed_oauth_flows                  = ["code"]
-  allowed_oauth_scopes                 = ["openid"]
+  allowed_oauth_scopes                 = ["openid", "profile"]
   supported_identity_providers         = ["COGNITO"]
   explicit_auth_flows                  = ["ALLOW_REFRESH_TOKEN_AUTH"]
   callback_urls                        = ["https://${data.terraform_remote_state.foundation.outputs.web_domain_name}/"]

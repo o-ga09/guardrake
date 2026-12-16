@@ -3,6 +3,8 @@ import { accessToken } from "../auth";
 import { loadConfig } from "../config";
 import type { CreateTaskRequest, MessageRequest } from "./requests";
 import {
+  artifactsSchema,
+  autofixListSchema,
   claudeAccountSchema,
   dashboardSchema,
   integrationsSchema,
@@ -12,6 +14,7 @@ import {
   settingsSchema,
   taskListSchema,
   taskSchema,
+  triggersSchema,
   type Preferences,
   type SandboxSettings,
   type SecuritySettings,
@@ -82,6 +85,11 @@ export const api = {
   integrations: () => get(integrationsSchema, "/integrations"),
   security: () => get(securitySchema, "/security"),
   saveSecurity: async (settings: SecuritySettings) => void (await send("/security", "PUT", settings)),
+  triggers: () => get(triggersSchema, "/triggers"),
+  setTrigger: async ({ triggerId, enabled }: { triggerId: string; enabled: boolean }) =>
+    void (await send(`/triggers/${id(triggerId)}`, "PUT", { enabled })),
+  artifacts: () => get(artifactsSchema, "/artifacts"),
+  autofix: () => get(autofixListSchema, "/autofix"),
   settings: () => get(settingsSchema, "/settings"),
   saveSettings: async (preferences: Preferences) => void (await send("/settings", "PUT", preferences)),
 };
