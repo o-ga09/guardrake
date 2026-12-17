@@ -21,10 +21,13 @@ import (
 
 // fakeHost keeps the repository in a bare repository of the host.
 type fakeHost struct {
-	remote string
-	opened []string
-	found  *pullRequest
-	err    error
+	remote  string
+	opened  []string
+	found   *pullRequest
+	checks  []failedCheck
+	reviews []reviewComment
+	headSHA string
+	err     error
 }
 
 func (h *fakeHost) Token(context.Context, string, tokenScope) (string, error) { return "", h.err }
@@ -37,13 +40,13 @@ func (h *fakeHost) OpenPullRequest(_ context.Context, _, _, head, base, _, _ str
 	return &pullRequest{Number: 7, URL: "https://example.test/pr/7"}, nil
 }
 func (h *fakeHost) FailedChecks(context.Context, string, string, string) ([]failedCheck, error) {
-	return nil, h.err
+	return h.checks, h.err
 }
 func (h *fakeHost) ReviewComments(context.Context, string, string, int) ([]reviewComment, error) {
-	return nil, h.err
+	return h.reviews, h.err
 }
 func (h *fakeHost) PullRequestHead(context.Context, string, string, int) (string, error) {
-	return "", h.err
+	return h.headSHA, h.err
 }
 
 func gitIn(t *testing.T, dir string, args ...string) string {
@@ -231,6 +234,9 @@ func TestPublishAutoFixAddsCommitAndAuditsPermissionLevel(t *testing.T) {
 	}
 	if last := store.audit[len(store.audit)-1]; last.Actor != permissionAutoEdit || last.Result != "done" {
 		t.Errorf("audit %+v", last)
+	}
+	if store.records["task_1"].AutofixStatus != autofixStatusApplied {
+		t.Errorf("autofix_status %q, want %q", store.records["task_1"].AutofixStatus, autofixStatusApplied)
 	}
 }
 

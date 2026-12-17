@@ -149,6 +149,45 @@ func (s *dynamoStore) Update(ctx context.Context, id string, from []string, set 
 	return conditional(err)
 }
 
+func (s *dynamoStore) ClaimAutofix(ctx context.Context, id, sha string, set map[string]any) (bool, error) {
+	names := map[string]string{"#updated": "updated_at"}
+	values := map[string]types.AttributeValue{
+		":updated": num(time.Now().Unix()),
+		":wait_ci": str(waitKindCI),
+		":sha":     str(sha),
+	}
+	sets := []string{"#updated = :updated"}
+	var removes []string
+	for i, name := range slices.Sorted(maps.Keys(set)) {
+		n := strconv.Itoa(i)
+		placeholder := "#a" + n
+		names[placeholder] = name
+		if set[name] == nil {
+			removes = append(removes, placeholder)
+			continue
+		}
+		value, err := attributevalue.Marshal(set[name])
+		if err != nil {
+			return false, err
+		}
+		values[":a"+n] = value
+		sets = append(sets, placeholder+" = :a"+n)
+	}
+	update := "SET " + strings.Join(sets, ", ")
+	if len(removes) > 0 {
+		update += " REMOVE " + strings.Join(removes, ", ")
+	}
+	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                 &s.table,
+		Key:                       key("task#" + id),
+		UpdateExpression:          &update,
+		ConditionExpression:       aws.String("wait_kind = :wait_ci AND head_sha = :sha AND (attribute_not_exists(last_autofix_sha) OR last_autofix_sha <> :sha)"),
+		ExpressionAttributeNames:  names,
+		ExpressionAttributeValues: values,
+	})
+	return conditional(err)
+}
+
 func (s *dynamoStore) Get(ctx context.Context, id string) (taskRecord, bool, error) {
 	out, err := s.client.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName: &s.table, Key: key("task#" + id), ConsistentRead: aws.Bool(true),

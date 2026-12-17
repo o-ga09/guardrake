@@ -138,7 +138,27 @@
           "Next": "Publish"
         }
       ],
-      "Default": "ClearReasonForApproval"
+      "Default": "SetAutofixAwaiting"
+    },
+    "SetAutofixAwaiting": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "${table_name}",
+        "Key": {
+          "pk": {
+            "S.$": "States.Format('task#{}', $.task_id)"
+          }
+        },
+        "UpdateExpression": "SET autofix_status = :autofix_status",
+        "ExpressionAttributeValues": {
+          ":autofix_status": {
+            "S": "awaiting_approval"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Next": "ClearReasonForApproval"
     },
     "ClearReasonForApproval": {
       "Type": "Pass",

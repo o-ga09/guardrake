@@ -67,6 +67,37 @@ func (s *fakeStore) Update(_ context.Context, id string, from []string, set map[
 	return true, nil
 }
 
+func (s *fakeStore) ClaimAutofix(_ context.Context, id, sha string, set map[string]any) (bool, error) {
+	cur, ok := s.records[id]
+	if !ok || cur.WaitKind != waitKindCI || cur.HeadSHA != sha || cur.LastAutofixSHA == sha {
+		return false, nil
+	}
+	item, err := attributevalue.MarshalMap(cur)
+	if err != nil {
+		return false, err
+	}
+	for name, value := range set {
+		if value == nil {
+			delete(item, name)
+			continue
+		}
+		if item[name], err = attributevalue.Marshal(value); err != nil {
+			return false, err
+		}
+	}
+	var r taskRecord
+	if err := attributevalue.UnmarshalMap(item, &r); err != nil {
+		return false, err
+	}
+	r.PK, r.UpdatedAt = "task#"+id, testNow.Unix()
+	if to, ok := set["status"].(string); ok {
+		s.status[id] = to
+	}
+	r.Status = s.status[id]
+	s.records[id] = r
+	return true, nil
+}
+
 func (s *fakeStore) Get(_ context.Context, id string) (taskRecord, bool, error) {
 	r, ok := s.records[id]
 	r.Status = s.status[id]

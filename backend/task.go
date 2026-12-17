@@ -124,12 +124,16 @@ type taskStore interface {
 	Release(ctx context.Context, delivery string) error
 	NextID(ctx context.Context) (string, error)
 	Create(ctx context.Context, r Request) error
+	Get(ctx context.Context, id string) (taskRecord, bool, error)
 	// Transition changes the state of a task that is in the state from, and
 	// reports whether it was.
 	Transition(ctx context.Context, id, from, to, reason string) (bool, error)
 	// Update sets attributes of a task that is in one of the states from, and
 	// reports whether it was. A nil value removes the attribute.
 	Update(ctx context.Context, id string, from []string, set map[string]any) (bool, error)
+	// ClaimAutofix atomically updates a task that is waiting on CI for sha and
+	// has not yet started auto-fix for that sha.
+	ClaimAutofix(ctx context.Context, id, sha string, set map[string]any) (bool, error)
 }
 
 // flow drives tasks through the Step Functions state machine.

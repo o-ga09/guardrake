@@ -110,4 +110,7 @@ func TestStateMachineDefinition(t *testing.T) {
 	if def.States["WaitForCI"].TimeoutSeconds != 86400 {
 		t.Errorf("WaitForCI TimeoutSeconds = %d", def.States["WaitForCI"].TimeoutSeconds)
 	}
+	if def.States["CheckAutoPublishPermission"].Default != "SetAutofixAwaiting" || def.States["SetAutofixAwaiting"].Next != "ClearReasonForApproval" {
+		t.Errorf("autofix awaiting transition mismatch: %+v / %+v", def.States["CheckAutoPublishPermission"], def.States["SetAutofixAwaiting"])
+	}
 }

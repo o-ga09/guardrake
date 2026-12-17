@@ -39,6 +39,10 @@ var githubTrusted = []string{"OWNER", "MEMBER", "COLLABORATOR"}
 type ingest struct {
 	store taskStore
 	flow  flow
+	// blobs and host are used by PR Auto-fix webhooks to fetch CI logs / reviews
+	// and store full logs in S3.
+	blobs blobs
+	host  codeHost
 	// settings tells which triggers are on. Without it, all are.
 	settings settingReader
 	// repos are the repositories a task may work on.
@@ -94,6 +98,11 @@ func (i *ingest) github(ctx context.Context, headers map[string]string, body []b
 	ok, err := i.signed(ctx, secretGitHub, "sha256=", headers["x-hub-signature-256"], body)
 	if err != nil || !ok {
 		return reply(http.StatusUnauthorized, "bad signature"), err
+	}
+	event := headers["x-github-event"]
+	switch event {
+	case "check_suite", "pull_request_review", "pull_request_review_comment", "pull_request":
+		return i.githubAutofix(ctx, event, headers["x-github-delivery"], body)
 	}
 	var e struct {
 		Action string `json:"action"`

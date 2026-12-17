@@ -7,8 +7,8 @@ State は S3 バケット `guardrake-tfstate-<アカウント ID>-<リージョ�
 | スタック | 持つもの |
 | --- | --- |
 | `foundation` | ECR、Lambda の実行ロール、AWS の outbound identity federation、Google Cloud の Workload Identity、ACM 証明書(API と画面)と検証用の DNS レコード |
-| `data` | DynamoDB、S3(成果物)、SQS(タスク、リポジトリの操作)と DLQ、Cognito のユーザープール |
-| `app` | Lambda(受付、ワーカー、画面の API、リポジトリの操作、Claude のログイン)、API Gateway、画面の S3 と CloudFront、DNS レコード、ロググループ、ロールの権限 |
+| `data` | DynamoDB、S3(成果物)、SQS(タスク)と DLQ、Cognito のユーザープール |
+| `app` | Lambda(受付、ワーカー、画面の API、リポジトリの操作、Claude のログイン)、Step Functions、API Gateway、画面の S3 と CloudFront、DNS レコード、ロググループ、ロールの権限 |
 
 依存は `app` → `data` → `foundation` の向きだけです(`app` は `foundation` の出力も読みます)。下のスタックは上のスタックを参照しません。適用は `foundation`、`data`、`app` の順、削除する場合は逆順です。
 
@@ -57,7 +57,7 @@ make apply ENV=prod STACK=data
 
 ### 3. 署名の検証に使うシークレット
 
-値をシェルの履歴に残さないよう、ファイルから読みます。
+値をシェルの履歴に残さないよう、ファイルから読みます。GitHub の Webhook はリポジトリ設定（`POST /webhooks/github`）に作り、購読イベントは Issues / Issue comments に加えて、PR Auto-fix 用の `check_suite`（Check suites）・`pull_request_review`（Pull request reviews）・`pull_request_review_comment`（Pull request review comments）・`pull_request`（Pull requests）を有効にします。
 
 ```sh
 aws ssm put-parameter --type SecureString --name /guardrake/prod/github-webhook-secret --value file://<ファイル>
@@ -121,9 +121,13 @@ aws cognito-idp admin-add-user-to-group --user-pool-id <ID> --username <名前> 
 
 登録するまで、タスクは「the GitHub App is not registered」で失敗します。
 
-1. GitHub App を作る。Repository permissions は Contents と Pull requests を Read and write にする。App 自体の Webhook は使わない。
+1. GitHub App を作る。Repository permissions は次を設定する（App 自体の Webhook は使わず、リポジトリ側の Webhook を手順 3 のシークレットで使う）。
+   - **Contents**: Read and write
+   - **Pull requests**: Read and write（PR の作成とレビューの読み取り）
+   - **Checks**: Read-only（PR Auto-fix の CI 失敗チェック取得）
+   - **Actions**: Read-only（PR Auto-fix の CI ログ取得）
 2. 対象のリポジトリにインストールする。
-3. 秘密鍵を作り、`aws ssm put-parameter --type SecureString --name /guardrake/prod/github-app-private-key --value file://<ファイル>` で登録する。鍵を読めるのは、リポジトリを操作する関数だけです。
+3. 秘密鍵を作り、`aws ssm put-parameter --type SecureString --name /guardrake/prod/github-app-private-key --value file://<ファイル>` で登録する。鍵を読めるのは `repo` 関数と、CI ログ・レビューの読み取り専用トークンだけを発行する `ingest` 関数に限られ、サンドボックスを動かす `worker` は持ちません。
 4. `infra/env/prod.env` の `GITHUB_APP_ID` に App ID を書き、`app` を plan、apply する。
 
 ### 9. Claude のログイン
@@ -144,6 +148,7 @@ aws cognito-idp admin-add-user-to-group --user-pool-id <ID> --username <名前> 
 | パス | 認証 | 依頼になるもの |
 | --- | --- | --- |
 | `POST /webhooks/github` | Webhook の署名 | Issue に `guardrake` ラベルを付ける。Issue に `/guardrake <依頼>` とコメントする(OWNER / MEMBER / COLLABORATOR のみ) |
+| `POST /webhooks/github` (PR Auto-fix) | Webhook の署名 | `agent/task-<番号>` の PR で CI が失敗(`check_suite` の `failure`)、または OWNER がレビュー指摘(`pull_request_review` の `changes_requested` / `pull_request_review_comment`、Bot 投稿は除外)。1 PR 最大 5 回まで。PR が `closed` になると待機を終了 |
 | `POST /webhooks/slack` | Slack の署名 | `@アプリ owner/repo[@branch] <依頼>` のメンション |
 | `POST /tasks` ほか画面の API | Cognito のアクセストークン | 画面からの依頼と操作 |
 
@@ -151,9 +156,10 @@ aws cognito-idp admin-add-user-to-group --user-pool-id <ID> --username <名前> 
 
 ## タスクの流れ
 
-1. 受付か画面の API が、リポジトリの操作の SQS に送る。
-2. リポジトリの操作の関数が、対象ブランチのコミットを `git archive` して `s3://<成果物のバケット>/workspaces/<task_id>.tar.gz` に置き、タスクの SQS に送る。
-3. ワーカーが実行し、差分とログを `artifacts/<task_id>/` に置いて承認待ちにする。
-4. 画面で承認すると、同じ関数が差分を検査し、`agent/task-<番号>` に push して Pull Request を作る。
+1. 受付か画面の API が DynamoDB にタスクを登録し、Step Functions (`Prepare`) を開始する。
+2. Step Functions が `repo` 関数を同期呼び出しし、対象ブランチのコミットを `git archive` して `s3://<成果物のバケット>/workspaces/<task_id>.tar.gz` に置く。
+3. Step Functions がタスクの SQS (`waitForTaskToken`) へ投入し、ワーカーが実行して差分とログを `artifacts/<task_id>/` に保存し、`SendTaskSuccess` で結果を返す。
+4. テスト成功かつ差分ありなら Step Functions が `AwaitApproval` で承認を待ち、画面で承認すると `repo` 関数が差分を検査して `agent/task-<番号>` に push・PR 作成する。
+5. PR 作成後は `WaitForCI` で最大 1 日待機し、CI 失敗や OWNER のレビュー指摘が届くと `ingest` がログを S3 に保存して `SendTaskSuccess` で Auto-fix を再開する。
 
 差分は、表示したもののハッシュと一致する場合だけ承認できます。`.github/workflows/`、シークレットらしいファイル、リンク、サブモジュール、バイナリ、禁止したパスを含む差分は拒否します。
