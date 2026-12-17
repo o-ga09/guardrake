@@ -32,8 +32,8 @@ type claudeGateway struct {
 	// beforeForward optionally rejects requests before forwarding upstream
 	// (e.g. HTTP 429 when a task's token budget is exceeded).
 	beforeForward func(r *http.Request) (status int, message string)
-	// onChunk optionally observes masked response bytes as they stream back.
-	onChunk func(contentType string, statusCode int, chunk []byte)
+	// newObserver optionally creates per-response streaming observers (Stage 3 usage metering).
+	newObserver func(contentType string, statusCode int) (onChunk func([]byte), onDone func())
 }
 
 func newClaudeGateway(token, upstream string) *claudeGateway {
@@ -61,6 +61,20 @@ func (g *claudeGateway) attach(eg *egressGateway) {
 	delete(eg.policy.hosts, claudeGatewayHost)
 	eg.policy.inProcess[claudeGatewayHost] = claudeGatewayPort
 	eg.inProcessDial = g.listener.connect
+}
+
+// attachMeter wires token usage metering and per-task 429 enforcement onto g.
+func (g *claudeGateway) attachMeter(m *usageMeter) {
+	if m == nil {
+		return
+	}
+	g.beforeForward = func(*http.Request) (int, string) {
+		if m.Exceeded() {
+			return http.StatusTooManyRequests, errTokenLimitExceeded.Error()
+		}
+		return 0, ""
+	}
+	g.newObserver = m.anthropicObserver
 }
 
 func (g *claudeGateway) Close() error {
@@ -144,21 +158,25 @@ func (g *claudeGateway) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	flusher, _ := w.(http.Flusher)
 	contentType := resp.Header.Get("Content-Type")
+	var onChunk func([]byte)
+	var onDone func()
+	if g.newObserver != nil {
+		onChunk, onDone = g.newObserver(contentType, resp.StatusCode)
+	}
 	mw := &maskStreamWriter{
 		dst:     w,
 		flusher: flusher,
 		secret:  []byte(g.token),
-		onWrite: func(p []byte) {
-			if g.onChunk != nil {
-				g.onChunk(contentType, resp.StatusCode, p)
-			}
-		},
+		onWrite: onChunk,
 	}
 	buf := make([]byte, 4096)
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, wErr := mw.Write(buf[:n]); wErr != nil {
+				if onDone != nil {
+					onDone()
+				}
 				return
 			}
 		}
@@ -167,6 +185,9 @@ func (g *claudeGateway) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_ = mw.Flush()
+	if onDone != nil {
+		onDone()
+	}
 }
 
 // maskStreamWriter replaces occurrences of secret even across chunk boundaries

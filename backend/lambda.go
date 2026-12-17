@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -193,11 +194,29 @@ func newLambdaRepo(cfg aws.Config) (*repoWorker, error) {
 	}, nil
 }
 
+func envInt64(name string, fallback int64) int64 {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v < 0 {
+		return fallback
+	}
+	return v
+}
+
 func newLambdaWorker(cfg aws.Config) (*worker, error) {
 	v, err := env("TABLE_NAME", "BUCKET_NAME", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CREDENTIALS_CONFIG",
 		"GOOGLE_TOKEN_AUDIENCE", "MODEL_ID", "MODEL_LOCATION", "GUEST_IMAGE", "CLAUDE_DIR", "CLAUDE_TOKEN_PARAMETER")
 	if err != nil {
 		return nil, err
+	}
+	taskTokenLimit := envInt64("TASK_TOKEN_LIMIT", defaultTaskTokenLimit)
+	dailyTokenLimit := envInt64("DAILY_TOKEN_LIMIT", defaultDailyTokenLimit)
+	pricing, err := parsePricingJSON(os.Getenv("TOKEN_PRICING_JSON"))
+	if err != nil {
+		return nil, fmt.Errorf("TOKEN_PRICING_JSON: %w", err)
 	}
 	if err := os.WriteFile(credentialsFile, []byte(v["GOOGLE_CREDENTIALS_CONFIG"]), 0o600); err != nil {
 		return nil, err
@@ -212,9 +231,11 @@ func newLambdaWorker(cfg aws.Config) (*worker, error) {
 	store := &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]}
 	claudeToken := &ssmSecret{client: ssm.NewFromConfig(cfg), name: v["CLAUDE_TOKEN_PARAMETER"]}
 	return &worker{
-		store: store,
-		blobs: &s3Blobs{client: s3.NewFromConfig(cfg), bucket: v["BUCKET_NAME"]},
-		flow:  &sfnFlow{client: sfn.NewFromConfig(cfg)},
+		store:           store,
+		blobs:           &s3Blobs{client: s3.NewFromConfig(cfg), bucket: v["BUCKET_NAME"]},
+		flow:            &sfnFlow{client: sfn.NewFromConfig(cfg)},
+		dailyTokenLimit: dailyTokenLimit,
+		now:             time.Now,
 		run: func(ctx context.Context, workspace, prompt string, seed []byte, timeout time.Duration) (taskResult, error) {
 			// Read for each task, so that a new login is taken without a deploy.
 			token, err := claudeToken.Get(ctx)
@@ -236,16 +257,20 @@ func newLambdaWorker(cfg aws.Config) (*worker, error) {
 			logs := &tailBuffer{limit: logLimit}
 			var summary string
 			var egress []egressEntry
+			meter := newUsageMeter(taskTokenLimit, pricing)
 			code, err := run(ctx, options{
 				workspace: workspace, image: v["GUEST_IMAGE"], timeout: timeout,
-				command: []string{"go", "test", "./..."}, task: prompt, llm: llm,
-				seed: seed, summary: &summary, egress: &egress,
+				command: []string{"go", "test", "./..."}, task: prompt, model: v["MODEL_ID"], llm: llm,
+				seed: seed, summary: &summary, egress: &egress, meter: meter,
 				claude: claudeConfig{
 					Dir: v["CLAUDE_DIR"], Token: token, Model: os.Getenv("CLAUDE_MODEL"),
 					WebSearch: security.WebSearch, FetchDomains: security.FetchDomains,
 				},
 			}, &patch, logs)
-			result := taskResult{patch: patch.Bytes(), log: []byte(logs.String()), passed: err == nil && code == 0, summary: summary, egress: egress}
+			result := taskResult{
+				patch: patch.Bytes(), log: []byte(logs.String()), passed: err == nil && code == 0,
+				summary: summary, egress: egress, usage: meter.Snapshot(), tokenLimitExceeded: meter.Exceeded(),
+			}
 			result, held := withoutToken(result, token)
 			return result, errors.Join(err, held)
 		},

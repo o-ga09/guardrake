@@ -176,6 +176,9 @@ resource "aws_lambda_function" "worker" {
       CLAUDE_DIR             = "/opt/claude"
       CLAUDE_MODEL           = var.claude_model
       CLAUDE_TOKEN_PARAMETER = local.claude_token_parameter
+      TASK_TOKEN_LIMIT       = tostring(var.task_token_limit)
+      DAILY_TOKEN_LIMIT      = tostring(var.daily_token_limit)
+      TOKEN_PRICING_JSON     = var.token_pricing_json
     }
   }
   depends_on = [aws_iam_role_policy.worker, aws_cloudwatch_log_group.function]

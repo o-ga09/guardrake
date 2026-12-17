@@ -139,6 +139,9 @@ type taskStore interface {
 	// has not yet started auto-fix for that sha.
 	ClaimAutofix(ctx context.Context, id, sha string, set map[string]any) (bool, error)
 	Audit(ctx context.Context, e auditEntry) error
+	DailyUsage(ctx context.Context, date string) (dailyUsage, error)
+	AddDailyUsage(ctx context.Context, date string, u taskUsage) (dailyUsage, error)
+	MarkDailyWarned(ctx context.Context, date string) (bool, error)
 }
 
 // flow drives tasks through the Step Functions state machine.

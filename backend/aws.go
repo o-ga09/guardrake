@@ -268,6 +268,72 @@ func (s *dynamoStore) AuditLog(ctx context.Context) (entries []auditEntry, err e
 	return entries, err
 }
 
+func (s *dynamoStore) DailyUsage(ctx context.Context, date string) (dailyUsage, error) {
+	out, err := s.client.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: &s.table, Key: key("usage#" + date), ConsistentRead: aws.Bool(true),
+	})
+	if err != nil || out.Item == nil {
+		return dailyUsage{PK: "usage#" + date}, err
+	}
+	var d dailyUsage
+	err = attributevalue.UnmarshalMap(out.Item, &d)
+	return d, err
+}
+
+func (s *dynamoStore) AddDailyUsage(ctx context.Context, date string, u taskUsage) (dailyUsage, error) {
+	var inTok, outTok, ccTok, crTok int64
+	for _, c := range u.Models {
+		inTok += c.InputTokens
+		outTok += c.OutputTokens
+		ccTok += c.CacheCreationTokens
+		crTok += c.CacheReadTokens
+	}
+	unknownRuns := int64(0)
+	if u.TotalTokens > 0 && !u.CostKnown {
+		unknownRuns = 1
+	}
+	out, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName: &s.table,
+		Key:       key("usage#" + date),
+		UpdateExpression: aws.String(
+			"ADD input_tokens :in, output_tokens :out, cache_creation_tokens :cc, cache_read_tokens :cr, " +
+				"total_tokens :tot, cost_micros_usd :cost, cost_unknown_runs :unk SET expires_at = :ttl",
+		),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":in":   num(inTok),
+			":out":  num(outTok),
+			":cc":   num(ccTok),
+			":cr":   num(crTok),
+			":tot":  num(u.TotalTokens),
+			":cost": num(u.CostMicrosUSD),
+			":unk":  num(unknownRuns),
+			":ttl":  num(time.Now().Add(auditTTL).Unix()),
+		},
+		ReturnValues: types.ReturnValueAllNew,
+	})
+	if err != nil {
+		return dailyUsage{}, err
+	}
+	var d dailyUsage
+	err = attributevalue.UnmarshalMap(out.Attributes, &d)
+	return d, err
+}
+
+func (s *dynamoStore) MarkDailyWarned(ctx context.Context, date string) (bool, error) {
+	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:           &s.table,
+		Key:                 key("usage#" + date),
+		UpdateExpression:    aws.String("SET warned_80 = :yes, expires_at = :ttl"),
+		ConditionExpression: aws.String("attribute_not_exists(warned_80) OR warned_80 = :no"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":yes": &types.AttributeValueMemberBOOL{Value: true},
+			":no":  &types.AttributeValueMemberBOOL{Value: false},
+			":ttl": num(time.Now().Add(auditTTL).Unix()),
+		},
+	})
+	return conditional(err)
+}
+
 func (s *dynamoStore) Transition(ctx context.Context, id, from, to, reason string) (bool, error) {
 	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:                &s.table,

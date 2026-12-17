@@ -48,6 +48,7 @@ type taskRecord struct {
 	AutofixReason    string        `dynamodbav:"autofix_reason,omitempty"`
 	AutofixStatus    string        `dynamodbav:"autofix_status,omitempty"`
 	AutofixStartedAt int64         `dynamodbav:"autofix_started_at,omitempty"`
+	Usage            *taskUsage    `dynamodbav:"usage,omitempty"`
 }
 
 // taskMessage is a later instruction of the user or an Auto-fix trigger note.

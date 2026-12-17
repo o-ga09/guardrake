@@ -44,6 +44,8 @@ type claudeConfig struct {
 	// Gateway controls and records the guest's outbound network traffic. If nil,
 	// startClaude builds one from FetchDomains and attaches the Claude gateway.
 	Gateway *egressGateway
+	// Meter records Claude API token usage and enforces the per-task token cap.
+	Meter *usageMeter
 }
 
 // claudeGuest is a machine in which Claude Code changes a workspace. What it
@@ -74,6 +76,7 @@ func startClaude(ctx context.Context, sandbox SandboxConfig, config claudeConfig
 	}
 	proxy := newClaudeGateway(config.Token, config.Upstream)
 	proxy.attach(eg)
+	proxy.attachMeter(config.Meter)
 
 	sandbox.NoBaseline = true
 	sandbox.ReadOnly = append(sandbox.ReadOnly, hostMount{filepath.Clean(config.Dir), guestClaude})

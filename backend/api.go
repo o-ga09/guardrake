@@ -320,11 +320,20 @@ func (a *api) dashboard(ctx context.Context) (httpResponse, error) {
 		}
 	}
 	o := count(tasks)
+	today := a.ingest.now().UTC().Format("2006-01-02")
+	du, err := a.store.DailyUsage(ctx, today)
+	if err != nil {
+		return httpResponse{}, err
+	}
+	var llmCostUsd *float64
+	if du.CostMicrosUSD > 0 || (du.TotalTokens > 0 && du.CostUnknown == 0) {
+		v := math.Round(float64(du.CostMicrosUSD)/10_000) / 100
+		llmCostUsd = &v
+	}
 	return respondJSON(map[string]any{
 		"activeTaskId": current, "awaiting": awaiting, "successRate": o.successRate,
 		"runs": o.runs, "failures": o.failures, "averageSeconds": o.average,
-		// The cost of the model is not recorded.
-		"llmCostUsd": nil,
+		"llmCostUsd": llmCostUsd,
 	})
 }
 
@@ -910,11 +919,17 @@ func (a *api) integrations(ctx context.Context) (httpResponse, error) {
 	if a.config.githubAppID != "" {
 		github = "connected"
 	}
+	today := a.ingest.now().UTC().Format("2006-01-02")
+	du, err := a.store.DailyUsage(ctx, today)
+	if err != nil {
+		return httpResponse{}, err
+	}
 	return respondJSON([]any{
 		entry("github", "GitHub App", github,
 			"対象リポジトリ", strings.Join(a.ingest.repos, "、"), "ブランチの接頭辞", "agent/"),
 		entry("webhook", "GitHub Webhook", "enabled", "起点", githubLabel+" ラベル", "署名の検証", "有効"),
-		entry("vertex", "Vertex AI", "connected", "モデル", a.config.model, "ロケーション", a.config.modelLocation),
+		entry("vertex", "Vertex AI", "connected",
+			"モデル", a.config.model, "ロケーション", a.config.modelLocation, "本日のコスト", formatDailyCost(du)),
 		entry("aws", "AWS ホスト", "running", "基盤", "AWS Lambda(ARM64)", "リージョン", a.config.region),
 	})
 }

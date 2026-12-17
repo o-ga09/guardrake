@@ -80,3 +80,21 @@ variable "claude_model" {
   description = "Model of Claude Code. Empty is the default of the account."
   default     = ""
 }
+
+variable "task_token_limit" {
+  type        = number
+  description = "Per-task LLM token budget (0 disables the limit)."
+  default     = 2000000
+}
+
+variable "daily_token_limit" {
+  type        = number
+  description = "Daily LLM token budget across all tasks (0 disables the limit)."
+  default     = 10000000
+}
+
+variable "token_pricing_json" {
+  type        = string
+  description = "JSON map of model ID to per-1M token USD pricing (input, output, cache_write, cache_read)."
+  default     = ""
+}
