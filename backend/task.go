@@ -138,6 +138,7 @@ type taskStore interface {
 	// ClaimAutofix atomically updates a task that is waiting on CI for sha and
 	// has not yet started auto-fix for that sha.
 	ClaimAutofix(ctx context.Context, id, sha string, set map[string]any) (bool, error)
+	Audit(ctx context.Context, e auditEntry) error
 }
 
 // flow drives tasks through the Step Functions state machine.

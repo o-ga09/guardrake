@@ -269,3 +269,39 @@ func TestTaskRecordRequestSeparatesAutofixInputFromUserPrompt(t *testing.T) {
 		t.Errorf("AutofixInput = %q", req.AutofixInput)
 	}
 }
+
+func TestWorkerSavesEgressJSONAndAuditsBlockedHosts(t *testing.T) {
+	entries := []egressEntry{
+		{Host: "api.anthropic.com", Port: 443, Allowed: true, Count: 3},
+		{Host: "evil.example.com", Port: 0, Allowed: false, Count: 2},
+		{Host: "evil.example.com", Port: 443, Allowed: false, Count: 1},
+		{Host: "169.254.169.254", Port: 80, Allowed: false, Count: 1},
+	}
+	w, store, blobs, _ := newWorker(t, taskResult{patch: []byte("diff"), log: []byte("ok"), passed: true, egress: entries}, nil)
+	work(t, w, message(t, request, "tok-egress"))
+
+	var saved []egressEntry
+	if err := json.Unmarshal(blobs["artifacts/task_1/egress.json"], &saved); err != nil {
+		t.Fatalf("unmarshal egress.json: %v", err)
+	}
+	if len(saved) != len(entries) {
+		t.Fatalf("saved %+v, want %+v", saved, entries)
+	}
+	// Deduplicated per blocked host (evil.example.com once, 169.254.169.254 once).
+	if len(store.audit) != 2 {
+		t.Fatalf("audit %+v, want 2 entries", store.audit)
+	}
+	if store.audit[0].Action != "外部ネットワークへの接続を遮断" || store.audit[0].Target != "#1 evil.example.com" || store.audit[0].Result != "blocked" {
+		t.Errorf("audit[0] = %+v", store.audit[0])
+	}
+	if store.audit[1].Target != "#1 169.254.169.254" || store.audit[1].Result != "blocked" {
+		t.Errorf("audit[1] = %+v", store.audit[1])
+	}
+
+	// Empty egress writes valid empty JSON array and zero audit entries.
+	w2, store2, blobs2, _ := newWorker(t, taskResult{patch: []byte("diff"), log: []byte("ok"), passed: true}, nil)
+	work(t, w2, message(t, request, "tok-empty"))
+	if string(blobs2["artifacts/task_1/egress.json"]) != "[]" || len(store2.audit) != 0 {
+		t.Errorf("empty egress: json=%q, audit=%+v", blobs2["artifacts/task_1/egress.json"], store2.audit)
+	}
+}
