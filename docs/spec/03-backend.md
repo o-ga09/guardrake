@@ -22,7 +22,9 @@ flowchart TD
     slack[Slack] --> ingest[受付 Lambda + API Gateway]
     gh[GitHub Webhook] --> ingest
     api -->|StartExecution / SendTaskSuccess| sfn[Step Functions Standard]
-    ingest -->|署名検証と正規化 / StartExecution| sfn
+    ingest -->|署名検証 / StartExecution / SendTaskSuccess| sfn
+    ingest -->|CI ログ・レビュー取得 / 読み取り専用トークン| gh
+    ingest -->|CI ログ保存| s3
     sfn -->|Prepare / Publish 同期 invoke| repo[リポジトリ Lambda / Go]
     sfn -->|RunAgent waitForTaskToken| sqs[SQS: tasks]
     sqs --> worker[ワーカー Lambda / Go]
@@ -63,7 +65,7 @@ flowchart TD
 
 go-linux はワーカーと同じプロセス内で動く。そのため[権限の分離](02-architecture.md#権限の分離)に従い、ワーカーには GitHub の認証情報を置かない。
 
-この分離のため、GitHub の認証情報を持つ別の関数が、リポジトリのアーカイブを S3 に置き、ワーカーはそれを読む。PR の作成もこの関数が行う。依存モジュールはワーカーがホスト側で取得する。Slack への通知は未実装。
+この分離のため、GitHub の認証情報を持つ `repo` 関数がリポジトリのアーカイブを S3 に置き、ワーカーはそれを読む。PR の作成と追加 commit も `repo` 関数が行う。`ingest` 関数は PR Auto-fix 向けに読み取り専用トークン(`checks: read`、`actions: read`、`pull_requests: read`、対象リポジトリ 1 件に限定)だけを発行して CI ログとレビューを取得する。依存モジュールはワーカーがホスト側で取得する。Slack への通知は未実装。
 
 ## 依頼の形式
 
@@ -111,6 +113,23 @@ DynamoDB のシングルテーブルで `task_id`、状態、待機トークン�
 5. ワーカーは成果物を S3 と DynamoDB に保存して `SendTaskSuccess` を返し、テスト成功かつ差分ありなら Step Functions が `AwaitApproval` で `wait_token` を保存して承認を待つ(保持期限超過で `Expire`)。
 6. 人が Web UI から「承認して PR を作成」(または修正依頼・破棄)を行うと、API Lambda が `SendTaskSuccess` で Step Functions を再開する。
 7. 承認後は `Publish` がリポジトリ Lambda を呼び出し、`agent/task-<番号>` ブランチへ承認済みのパッチを適用して push し、PR を開く。その後 `WaitForCI` で最大 1 日待機する。
+
+## PR Auto-fix
+
+`agent/task-<番号>` の PR 作成後、`WaitForCI`(最大 1 日)の待機中に届く GitHub Webhook をきっかけに自動修正を行う。
+
+- **対象イベント**: `check_suite`(`completed` かつ `conclusion=failure`)、`pull_request_review`(`submitted` かつ `changes_requested`)、`pull_request_review_comment`(`created`)、`pull_request`(`closed`)。
+- **絞り込みと安全策**:
+  - 許可リポジトリ、ブランチ名 `agent/task-<番号>` と `pr_number`・最新 `head_sha` の一致、`wait_kind == "ci"` 待機中であることを確認する。
+  - レビュー起因はリポジトリの `OWNER` のみ許可し、Bot 投稿は除外する(自己ループ防止)。
+  - `delivery#` の重複排除に加え、`last_autofix_sha` の条件付き更新(`ClaimAutofix`)で同一 commit に対する多重起動を防ぐ。
+  - 試行回数の上限は 1 PR あたり 5 回固定。5 回に達した後の失敗・指摘は `autofix_status = limit_reached` として起動しない。
+  - CI ログとレビュー本文はシークレットをマスクし、長さを制限して S3(`artifacts/<task_id>/ci-<n>.log`)に保存する。ワーカーには信頼できない外部データとして `<<<UNTRUSTED_AUTOFIX_DATA>>>` で隔離して渡し、プロンプトインジェクションを防ぐ。
+- **ブランチ更新と冪等性**:
+  - 作業ツリーは PR ブランチ(`agent/task-<番号>`)の最新先頭から開始し、新しい差分のみを生成する。
+  - 公開時は固定の author と Auto-fix 起動時刻(`autofix_started_at`)で commit を作り、通常の push を行う(force push はしない)。レビュアーが別 commit を積んでいた場合は先頭を取り直して適用し、競合すれば `rejected` として人の対応に委ねる。
+  - 権限レベルが `plan` なら起動せず、`ask` なら `autofix_status = awaiting_approval` で再承認を待ち、`auto_edit` / `bypass` なら再承認なしで公開して監査ログに権限レベルを記録する。どの権限レベルでも `inspect`、digest 再検証、パッチサイズ上限は省略しない。
+  - PR が `closed`(マージを含む)になった場合は `WaitForCI`(または再承認待ち)を終了し、進行中・承認待ちの `autofix_status` は `discarded` に更新する。
 
 ## 差分の検査
 

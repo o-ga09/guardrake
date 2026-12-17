@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | ダッシュボード | [dashboard.md](dashboard.md) | 全体の状況とアクティブなタスクの確認、承認 |
 | チャット | [chat.md](chat.md) | 依頼、対話、実行ログと差分の確認、承認 |
+| PR 自動修正 | [autofix.md](autofix.md) | CI 失敗・レビュー指摘に対する自動修正の状況確認 |
 | サンドボックス設定 | [sandbox.md](sandbox.md) | 実行環境と上限の設定 |
 | 連携 | [integrations.md](integrations.md) | 接続先の管理 |
 | セキュリティガード | [security.md](security.md) | 安全装置と監査ログ |
