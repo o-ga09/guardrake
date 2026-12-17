@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	linux "github.com/goccy/go-linux"
-	linuxnet "github.com/goccy/go-linux/net"
 )
 
 const (
@@ -40,6 +39,9 @@ type claudeConfig struct {
 	// FetchDomains are the hosts WebFetch, and any program of the guest, may
 	// connect to besides claudeHosts. None turns WebFetch off.
 	FetchDomains []string
+	// Gateway controls and records the guest's outbound network traffic. If nil,
+	// startClaude builds one from claudeHosts and FetchDomains.
+	Gateway *egressGateway
 }
 
 // claudeGuest is a machine in which Claude Code changes a workspace. What it
@@ -47,14 +49,19 @@ type claudeConfig struct {
 type claudeGuest struct {
 	sandbox *Sandbox
 	config  claudeConfig
+	gateway *egressGateway
 	logger  *slog.Logger
 	runs    int
 }
 
 func startClaude(ctx context.Context, sandbox SandboxConfig, config claudeConfig, logger *slog.Logger) (*claudeGuest, error) {
+	gw := config.Gateway
+	if gw == nil {
+		gw = newEgressGateway(claudeHosts, config.FetchDomains)
+	}
 	sandbox.NoBaseline = true
 	sandbox.ReadOnly = append(sandbox.ReadOnly, hostMount{filepath.Clean(config.Dir), guestClaude})
-	sandbox.Network = claudeNetwork(config.FetchDomains)
+	sandbox.Network = gw.Network()
 	sandbox.Env = []string{
 		"CLAUDE_CODE_OAUTH_TOKEN=" + config.Token,
 		"LD_LIBRARY_PATH=" + guestClaude + "/lib",
@@ -65,15 +72,11 @@ func startClaude(ctx context.Context, sandbox SandboxConfig, config claudeConfig
 	if err != nil {
 		return nil, fmt.Errorf("start the guest of Claude Code: %w", err)
 	}
-	return &claudeGuest{sandbox: s, config: config, logger: logger}, nil
+	return &claudeGuest{sandbox: s, config: config, gateway: gw, logger: logger}, nil
 }
 
 func claudeNetwork(domains []string) linux.NetworkConfig {
-	var n linux.NetworkConfig
-	for _, host := range append(append([]string{}, claudeHosts...), domains...) {
-		n.Allow = append(n.Allow, linuxnet.Allow(host).Port(443))
-	}
-	return n
+	return newEgressGateway(claudeHosts, domains).Network()
 }
 
 // args has every tool used without asking: the machine is what confines them.

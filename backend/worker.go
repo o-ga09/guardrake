@@ -44,6 +44,8 @@ type taskResult struct {
 	passed bool
 	// summary is the last answer of the model.
 	summary string
+	// egress holds aggregated outbound network events from the Claude guest.
+	egress []egressEntry
 }
 
 // workerMessage is sent to the tasks queue by Step Functions RunAgent.
@@ -122,12 +124,20 @@ func (w *worker) process(ctx context.Context, m events.SQSMessage) error {
 		out.Reason = "nothing was changed"
 	}
 	prefix := "artifacts/" + r.TaskID + "/"
+	egressList := result.egress
+	if egressList == nil {
+		egressList = []egressEntry{}
+	}
+	egressJSON, marshalErr := json.Marshal(egressList)
 	if err := errors.Join(
+		marshalErr,
 		w.blobs.Put(save, prefix+"patch.diff", result.patch),
 		w.blobs.Put(save, prefix+"test.log", result.log),
+		w.blobs.Put(save, prefix+"egress.json", egressJSON),
 	); err != nil {
 		out.Passed, out.Reason = false, "the artifacts could not be saved: "+err.Error()
 	}
+	w.auditBlockedEgress(save, r.TaskID, egressList)
 	if _, err := w.store.Update(save, r.TaskID, []string{statusRunning}, map[string]any{
 		"reason":           out.Reason,
 		"duration_seconds": int(took.Seconds()),
@@ -141,6 +151,25 @@ func (w *worker) process(ctx context.Context, m events.SQSMessage) error {
 		return err
 	}
 	return nil
+}
+
+func (w *worker) auditBlockedEgress(ctx context.Context, taskID string, entries []egressEntry) {
+	seen := map[string]bool{}
+	num := strings.TrimPrefix(taskID, "task_")
+	for _, e := range entries {
+		if e.Allowed || e.Host == "" || seen[e.Host] {
+			continue
+		}
+		seen[e.Host] = true
+		if err := w.store.Audit(ctx, auditEntry{
+			Action: "外部ネットワークへの接続を遮断",
+			Target: "#" + num + " " + e.Host,
+			Actor:  "system",
+			Result: "blocked",
+		}); err != nil {
+			slog.Error("audit blocked egress", "task", taskID, "host", e.Host, "error", err)
+		}
+	}
 }
 
 func (w *worker) execute(ctx context.Context, r Request) (taskResult, error) {

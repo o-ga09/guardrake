@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
+
+	linuxnet "github.com/goccy/go-linux/net"
 )
 
 const testToken = "sk-ant-oat01-abcdefghijklmnopqrstuvwxyz"
@@ -23,11 +26,18 @@ func TestClaudeArgs(t *testing.T) {
 }
 
 func TestClaudeNetwork(t *testing.T) {
-	if n := len(claudeNetwork(nil).Allow); n != len(claudeHosts) {
-		t.Errorf("%d rules", n)
+	ctx := context.Background()
+	pub := netip.MustParseAddr("93.184.216.34")
+	base := claudeNetwork(nil)
+	if !base.Permit(ctx, linuxnet.Destination{Network: "tcp", Names: []string{"api.anthropic.com"}, Addr: pub, Port: 443}) {
+		t.Error("api.anthropic.com:443 must be permitted")
 	}
-	if n := len(claudeNetwork([]string{"pkg.go.dev"}).Allow); n != len(claudeHosts)+1 {
-		t.Errorf("%d rules with a domain", n)
+	if base.Permit(ctx, linuxnet.Destination{Network: "tcp", Names: []string{"pkg.go.dev"}, Addr: pub, Port: 443}) {
+		t.Error("pkg.go.dev must not be permitted without FetchDomains")
+	}
+	withDomain := claudeNetwork([]string{"pkg.go.dev"})
+	if !withDomain.Permit(ctx, linuxnet.Destination{Network: "tcp", Names: []string{"pkg.go.dev"}, Addr: pub, Port: 443}) {
+		t.Error("pkg.go.dev:443 must be permitted with FetchDomains")
 	}
 }
 

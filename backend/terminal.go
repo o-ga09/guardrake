@@ -8,7 +8,6 @@ import (
 	"os"
 
 	linux "github.com/goccy/go-linux"
-	linuxnet "github.com/goccy/go-linux/net"
 	"github.com/goccy/go-linux/oci"
 )
 
@@ -35,10 +34,7 @@ func setupTokenTerminal(image, claudeDir string) func(context.Context, io.Reader
 			return err
 		}
 		defer os.RemoveAll(empty)
-		var network linux.NetworkConfig
-		for _, host := range loginHosts {
-			network.Allow = append(network.Allow, linuxnet.Allow(host).Port(443))
-		}
+		network := newEgressGateway(loginHosts, nil).Network()
 		s, err := StartSandbox(ctx, SandboxConfig{
 			Image: img, Workspace: empty, NoBaseline: true, Memory: loginMemory, Network: network,
 			ReadOnly: []hostMount{{claudeDir, guestClaude}},

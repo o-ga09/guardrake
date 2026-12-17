@@ -89,6 +89,8 @@ type options struct {
 	seed []byte
 	// summary receives the last answer of the model. It may be nil.
 	summary *string
+	// egress receives the aggregated outbound network log of Claude Code. It may be nil.
+	egress *[]egressEntry
 }
 
 // run writes what happens to logs and the patch to patch, and returns the exit
@@ -144,6 +146,12 @@ func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 		logger := slog.New(slog.NewTextHandler(logs, nil))
 		// Booted when the model first asks for a change.
 		var claude *claudeGuest
+		gw := o.claude.Gateway
+		if gw == nil {
+			gw = newEgressGateway(claudeHosts, o.claude.FetchDomains)
+		}
+		claudeCfg := o.claude
+		claudeCfg.Gateway = gw
 		stopClaude := func() error {
 			if claude == nil {
 				return nil
@@ -152,11 +160,16 @@ func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 			claude = nil
 			return g.Close()
 		}
-		defer stopClaude()
+		defer func() {
+			_ = stopClaude()
+			if o.egress != nil {
+				*o.egress = gw.Entries()
+			}
+		}()
 		out, err := Orchestrate(limited, o.llm, Task{
 			Code: func(ctx context.Context, instruction string) (answer string, err error) {
 				if claude == nil {
-					if claude, err = startClaude(ctx, config, o.claude, logger); err != nil {
+					if claude, err = startClaude(ctx, config, claudeCfg, logger); err != nil {
 						return "", err
 					}
 				}

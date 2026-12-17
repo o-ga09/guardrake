@@ -125,6 +125,5 @@ type appStore interface {
 	// Setting reads into out, which keeps its values when nothing is saved.
 	Setting(ctx context.Context, name string, out any) error
 	PutSetting(ctx context.Context, name string, value any) error
-	Audit(ctx context.Context, e auditEntry) error
 	AuditLog(ctx context.Context) ([]auditEntry, error)
 }

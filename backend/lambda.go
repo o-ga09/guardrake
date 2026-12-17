@@ -235,16 +235,17 @@ func newLambdaWorker(cfg aws.Config) (*worker, error) {
 			var patch bytes.Buffer
 			logs := &tailBuffer{limit: logLimit}
 			var summary string
+			var egress []egressEntry
 			code, err := run(ctx, options{
 				workspace: workspace, image: v["GUEST_IMAGE"], timeout: timeout,
 				command: []string{"go", "test", "./..."}, task: prompt, llm: llm,
-				seed: seed, summary: &summary,
+				seed: seed, summary: &summary, egress: &egress,
 				claude: claudeConfig{
 					Dir: v["CLAUDE_DIR"], Token: token, Model: os.Getenv("CLAUDE_MODEL"),
 					WebSearch: security.WebSearch, FetchDomains: security.FetchDomains,
 				},
 			}, &patch, logs)
-			result := taskResult{patch: patch.Bytes(), log: []byte(logs.String()), passed: err == nil && code == 0, summary: summary}
+			result := taskResult{patch: patch.Bytes(), log: []byte(logs.String()), passed: err == nil && code == 0, summary: summary, egress: egress}
 			result, held := withoutToken(result, token)
 			return result, errors.Join(err, held)
 		},
