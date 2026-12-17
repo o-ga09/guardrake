@@ -148,7 +148,7 @@ func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 		var claude *claudeGuest
 		gw := o.claude.Gateway
 		if gw == nil {
-			gw = newEgressGateway(claudeHosts, o.claude.FetchDomains)
+			gw = newEgressGateway(nil, o.claude.FetchDomains)
 		}
 		claudeCfg := o.claude
 		claudeCfg.Gateway = gw
