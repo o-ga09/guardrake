@@ -190,14 +190,14 @@ export function createStore(now: () => number = Date.now) {
 
     retry(id: string) {
       const task = find(id);
-      require(task, "failed", "awaiting_approval");
+      require(task, "failed", "awaiting_approval", "expired");
       restart(task);
       record("再試行を依頼", `#${id.slice(5)}`);
     },
 
     discard(id: string) {
       const task = find(id);
-      require(task, "failed", "awaiting_approval");
+      require(task, "failed", "awaiting_approval", "expired");
       Object.assign(task, { status: "discarded", note: "破棄しました", updatedAt: iso(), diffs: [] });
       task.sandbox = { ...task.sandbox, cpuPercent: null, memoryMiB: null };
       record("タスクを破棄", `#${id.slice(5)}`);
@@ -205,7 +205,7 @@ export function createStore(now: () => number = Date.now) {
 
     message(id: string, message: MessageRequest) {
       const task = find(id);
-      require(task, "failed", "awaiting_approval");
+      require(task, "failed", "awaiting_approval", "expired");
       task.messages.push({ text: message.text, at: iso() });
       restart(task);
       record("修正を依頼", `#${id.slice(5)}`);

@@ -10,8 +10,8 @@ export const taskStatusSchema = z.enum([
   "approved",
   "completed",
   "failed",
-  // 「破棄」に対応する値はバックエンド仕様で未定義。画面側の仮の値。
   "discarded",
+  "expired",
 ]);
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
 

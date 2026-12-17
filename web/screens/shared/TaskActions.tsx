@@ -37,9 +37,6 @@ export function TaskActions({
   const open = () => setConfirming(true);
   const { patchSha256 } = task;
   const submitApproval = () => patchSha256 && approve.mutate({ taskId: task.id, patchSha256 });
-  // PR の作成が止まったままのときは、API がもう一度の承認を受け付ける。
-  const [shownAt] = useState(() => Date.now());
-  const stuck = task.status === "approved" && shownAt - Date.parse(task.updatedAt) > 15 * 60_000;
 
   return (
     <Stack gap={2}>
@@ -61,14 +58,7 @@ export function TaskActions({
           </Text>
         </>
       )}
-      {stuck && (
-        <Row>
-          <Button icon="refresh" onClick={submitApproval} disabled={busy || approve.isSuccess || !patchSha256}>
-            PR の作成をやり直す
-          </Button>
-        </Row>
-      )}
-      {task.status === "failed" && (
+      {(task.status === "failed" || task.status === "expired") && (
         <Row>
           <Button icon="refresh" onClick={() => retry.mutate(task.id)} disabled={busy}>
             再試行を依頼

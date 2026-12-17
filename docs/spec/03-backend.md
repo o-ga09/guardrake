@@ -18,25 +18,30 @@
 
 ```mermaid
 flowchart TD
-    web[Web UI / Next.js] --> ingest[受付 Lambda + API Gateway]
-    slack[Slack] --> ingest
+    web[Web UI / Next.js] --> api[API Lambda + API Gateway]
+    slack[Slack] --> ingest[受付 Lambda + API Gateway]
     gh[GitHub Webhook] --> ingest
-    ingest -->|署名検証と正規化| sqs[SQS]
+    api -->|StartExecution / SendTaskSuccess| sfn[Step Functions Standard]
+    ingest -->|署名検証と正規化 / StartExecution| sfn
+    sfn -->|Prepare / Publish 同期 invoke| repo[リポジトリ Lambda / Go]
+    sfn -->|RunAgent waitForTaskToken| sqs[SQS: tasks]
     sqs --> worker[ワーカー Lambda / Go]
+    worker -->|SendTaskSuccess| sfn
     worker --> sandbox[go-linux ゲスト]
     worker --> llm[Vertex AI Gemini Neon]
     worker --> claude[go-linux ゲストの Claude Code]
     web --> login[ログイン Lambda] --> ssm[(SSM: Claude のトークン)]
-    worker --> db[(DynamoDB: 状態とログ)]
+    sfn -->|状態更新 / 待機トークン保存| db[(DynamoDB: 状態とログ)]
+    worker --> db
     worker --> s3[(S3: 成果物)]
-    worker --> approve[承認: Web UI / Slack / GitHub]
-    approve --> publish[PR 作成]
-    publish --> pr[GitHub PR]
+    repo --> s3
+    repo --> pr[GitHub PR]
 ```
 
 | 要素 | 内容 |
 | --- | --- |
 | 言語 | Go(バックエンド)、Next.js(Web UI) |
+| オーケストレーション | Step Functions (Standard)。1 タスク = 1 実行。状態遷移の正を保持し、承認待ちと CI 待ちは `waitForTaskToken` で待機する |
 | ワーカー | Lambda(ARM64、`provided.al2023`)、タイムアウトは最長 30 分 |
 | 代替の実行基盤 | 30 分を超えるタスクが常態化した場合に限り、ECS on Fargate(`RunTask`) |
 | リージョン | `ap-northeast-1` |
@@ -62,7 +67,7 @@ go-linux はワーカーと同じプロセス内で動く。そのため[権限�
 
 ## 依頼の形式
 
-受付 Lambda は、Slack のメンション、GitHub の Issue / PR コメント、Web UI の入力を次の形に揃えて SQS に送る。
+受付 Lambda および API Lambda は、Slack のメンション、GitHub の Issue コメント、Web UI の入力を次の形に揃えて DynamoDB に保存し、Step Functions の実行を開始する。
 
 ```json
 {
@@ -81,7 +86,7 @@ go-linux はワーカーと同じプロセス内で動く。そのため[権限�
 
 ## 状態
 
-DynamoDB のシングルテーブルで `task_id`、状態、ログ、成果物の参照を管理する。パッチ、ベースコミット、テストログの本体は S3 に置く。
+DynamoDB のシングルテーブルで `task_id`、状態、待機トークン、ログ、成果物の参照を管理する(管理画面の read model)。状態遷移の正は Step Functions が持つ。パッチ、ベースコミット、テストログの本体は S3 に置く。
 
 | 値 | 画面の表示 |
 | --- | --- |
@@ -92,18 +97,20 @@ DynamoDB のシングルテーブルで `task_id`、状態、ログ、成果物�
 | `approved` | 承認済み |
 | `completed` | 完了 |
 | `failed` | 失敗 |
+| `discarded` | 破棄 |
+| `expired` | 期限切れ |
 
-依頼の形式にある `pending` は、受付時点の値。画面の「破棄」は `discarded`。
+依頼の形式にある `pending` は、受付時点の値。`wait_token` は API レスポンスには含めない。
 
 ## 実行の流れ
 
-1. ワーカーが SQS からタスクを受け取り、対象ブランチのワークスペースを用意する。
-2. Gemini が計画を立て、go-linux のゲストで動く Claude Code に指示する。
-3. 別のゲストでテストを実行する(`go test` など)。
-4. テストが失敗したら結果を Gemini に返し、Claude Code にやり直させる(最大 3 回)。
-5. 成功したら差分を取り出して検査し、成果物を保存して `awaiting_approval` にする。Web UI と Slack / GitHub に通知する。
-6. 人が「承認して PR を作成」を行う。
-7. ホストが `agent/<内容>-<番号>` のブランチに承認済みのパッチを適用して push し、PR を開く。
+1. 受付 Lambda / API Lambda が DynamoDB にタスクを登録し、Step Functions (`Prepare`) を開始する。
+2. `Prepare` がリポジトリ Lambda を同期呼び出しし、対象ブランチのワークスペースを S3 に配置する。
+3. `RunAgent` が SQS (`tasks`) へ `waitForTaskToken` 付きで投入し、ワーカー Lambda が実行する(リトライなし)。
+4. ワーカー内で Gemini が計画を立て、go-linux のゲストで動く Claude Code に指示し、別ゲストでテストを実行する(失敗時は最大 3 回やり直す)。
+5. ワーカーは成果物を S3 と DynamoDB に保存して `SendTaskSuccess` を返し、テスト成功かつ差分ありなら Step Functions が `AwaitApproval` で `wait_token` を保存して承認を待つ(保持期限超過で `Expire`)。
+6. 人が Web UI から「承認して PR を作成」(または修正依頼・破棄)を行うと、API Lambda が `SendTaskSuccess` で Step Functions を再開する。
+7. 承認後は `Publish` がリポジトリ Lambda を呼び出し、`agent/task-<番号>` ブランチへ承認済みのパッチを適用して push し、PR を開く。その後 `WaitForCI` で最大 1 日待機する。
 
 ## 差分の検査
 

@@ -24,8 +24,8 @@ export function Chat({ taskId }: { taskId: string }) {
   const send = useSendMessage(taskId);
   const input = useRef<ComposerHandle>(null);
   const data = task.data;
-  // 実行中にメッセージを送れるかは未定義なので、承認待ちと失敗のときだけ受け付ける。
-  const accepting = data?.status === "awaiting_approval" || data?.status === "failed";
+  // 実行中にメッセージを送れるかは未定義なので、承認待ち・失敗・期限切れのときだけ受け付ける。
+  const accepting = data?.status === "awaiting_approval" || data?.status === "failed" || data?.status === "expired";
 
   return (
     <AppShell
@@ -147,6 +147,13 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
               新しいチャットを始める
             </ButtonLink>
           </Row>
+        </ChatMessage>
+      )}
+
+      {task.status === "expired" && (
+        <ChatMessage role="agent" time={time(task.updatedAt)}>
+          <Text block>保持期限を過ぎたため、承認の受付を終了しました。再試行しますか?</Text>
+          <TaskActions task={task} onRevise={onRevise} />
         </ChatMessage>
       )}
 

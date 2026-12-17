@@ -13,3 +13,7 @@ output "web_bucket" {
 output "web_distribution_id" {
   value = aws_cloudfront_distribution.web.id
 }
+
+output "state_machine_arn" {
+  value = aws_sfn_state_machine.task.arn
+}

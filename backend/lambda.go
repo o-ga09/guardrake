@@ -18,7 +18,7 @@ import (
 	lambdaapi "github.com/aws/aws-sdk-go-v2/service/lambda"
 	lambdatypes "github.com/aws/aws-sdk-go-v2/service/lambda/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/sqs"
+	"github.com/aws/aws-sdk-go-v2/service/sfn"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/gollem-dev/gollem/llm/gemini"
@@ -90,7 +90,7 @@ func serve(ctx context.Context) error {
 }
 
 func newLambdaIngest(cfg aws.Config) (*ingest, error) {
-	v, err := env("TABLE_NAME", "QUEUE_URL", "ALLOWED_REPOS", "GITHUB_SECRET_PARAMETER", "SLACK_SECRET_PARAMETER")
+	v, err := env("TABLE_NAME", "STATE_MACHINE_ARN", "ALLOWED_REPOS", "GITHUB_SECRET_PARAMETER", "SLACK_SECRET_PARAMETER")
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +101,7 @@ func newLambdaIngest(cfg aws.Config) (*ingest, error) {
 	return &ingest{
 		store:    store,
 		settings: store,
-		queue:    &sqsQueue{client: sqs.NewFromConfig(cfg), url: v["QUEUE_URL"]},
+		flow:     &sfnFlow{client: sfn.NewFromConfig(cfg), arn: v["STATE_MACHINE_ARN"]},
 		repos:    strings.Split(v["ALLOWED_REPOS"], ","),
 		secret: func(ctx context.Context, source string) (string, error) {
 			if s, ok := cache.Load(source); ok {
@@ -122,13 +122,13 @@ func newLambdaIngest(cfg aws.Config) (*ingest, error) {
 }
 
 func newLambdaAPI(cfg aws.Config) (*api, error) {
-	v, err := env("TABLE_NAME", "BUCKET_NAME", "REPO_QUEUE_URL", "ALLOWED_REPOS", "MODEL_ID", "MODEL_LOCATION", "GUEST_IMAGE",
+	v, err := env("TABLE_NAME", "BUCKET_NAME", "STATE_MACHINE_ARN", "ALLOWED_REPOS", "MODEL_ID", "MODEL_LOCATION", "GUEST_IMAGE",
 		"LOGIN_FUNCTION", "CLAUDE_TOKEN_PARAMETER")
 	if err != nil {
 		return nil, err
 	}
 	store := &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]}
-	queue := &sqsQueue{client: sqs.NewFromConfig(cfg), url: v["REPO_QUEUE_URL"]}
+	sf := &sfnFlow{client: sfn.NewFromConfig(cfg), arn: v["STATE_MACHINE_ARN"]}
 	repos := strings.Split(v["ALLOWED_REPOS"], ",")
 	functions := lambdaapi.NewFromConfig(cfg)
 	return &api{
@@ -144,7 +144,7 @@ func newLambdaAPI(cfg aws.Config) (*api, error) {
 			})
 			return err
 		},
-		ingest: &ingest{store: store, settings: store, queue: queue, repos: repos, now: time.Now},
+		ingest: &ingest{store: store, settings: store, flow: sf, repos: repos, now: time.Now},
 		store:  store,
 		blobs:  &s3Blobs{client: s3.NewFromConfig(cfg), bucket: v["BUCKET_NAME"]},
 		config: apiConfig{
@@ -157,7 +157,7 @@ func newLambdaAPI(cfg aws.Config) (*api, error) {
 }
 
 func newLambdaRepo(cfg aws.Config) (*repoWorker, error) {
-	v, err := env("TABLE_NAME", "BUCKET_NAME", "TASK_QUEUE_URL", "GITHUB_APP_KEY_PARAMETER", "ALLOWED_REPOS")
+	v, err := env("TABLE_NAME", "BUCKET_NAME", "GITHUB_APP_KEY_PARAMETER", "ALLOWED_REPOS")
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +165,6 @@ func newLambdaRepo(cfg aws.Config) (*repoWorker, error) {
 	return &repoWorker{
 		store: &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]},
 		blobs: &s3Blobs{client: s3.NewFromConfig(cfg), bucket: v["BUCKET_NAME"]},
-		tasks: &sqsQueue{client: sqs.NewFromConfig(cfg), url: v["TASK_QUEUE_URL"]},
 		repos: strings.Split(v["ALLOWED_REPOS"], ","),
 		host: &githubApp{
 			appID:  os.Getenv("GITHUB_APP_ID"),
@@ -208,6 +207,7 @@ func newLambdaWorker(cfg aws.Config) (*worker, error) {
 	return &worker{
 		store: store,
 		blobs: &s3Blobs{client: s3.NewFromConfig(cfg), bucket: v["BUCKET_NAME"]},
+		flow:  &sfnFlow{client: sfn.NewFromConfig(cfg)},
 		run: func(ctx context.Context, workspace, prompt string, seed []byte, timeout time.Duration) (taskResult, error) {
 			// Read for each task, so that a new login is taken without a deploy.
 			token, err := claudeToken.Get(ctx)

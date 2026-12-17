@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"io"
+	"strings"
 )
 
 // The states of a task, as docs/spec/03-backend.md names them.
@@ -15,13 +19,53 @@ const (
 	statusApproved  = "approved"
 	statusCompleted = "completed"
 	statusDiscarded = "discarded"
+	statusExpired   = "expired"
 
-	// actionPublish asks the function of the repository to open the pull
-	// request. Without it, the message asks for a workspace.
+	// waitKindApproval and waitKindCI mark which wait state owns wait_token,
+	// so that an approval request cannot resume a CI wait and vice versa.
+	waitKindApproval = "approval"
+	waitKindCI       = "ci"
+
+	// Permission levels, matching web/lib/api/schemas.ts.
+	permissionAsk      = "ask"
+	permissionAutoEdit = "auto_edit"
+	permissionPlan     = "plan"
+	permissionBypass   = "bypass"
+
+	// Actions of the repository function invoked by the state machine.
+	actionPrepare = "prepare"
 	actionPublish = "publish"
 )
 
-// Request is a task as the intake puts it on the queue.
+// errStaleToken reports that a task token has already been used or timed out.
+var errStaleToken = errors.New("the task token is no longer valid")
+
+func validPermission(p string) bool {
+	return p == permissionAsk || p == permissionAutoEdit || p == permissionPlan || p == permissionBypass
+}
+
+// executionName turns an arbitrary delivery key into a deterministic Step
+// Functions execution name (1..80 characters of [0-9A-Za-z_-]).
+func executionName(delivery string) string {
+	var b strings.Builder
+	for _, r := range delivery {
+		if b.Len() >= 60 {
+			break
+		}
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	sum := sha256.Sum256([]byte(delivery))
+	if b.Len() == 0 {
+		return "exec-" + hex.EncodeToString(sum[:8])
+	}
+	return b.String() + "-" + hex.EncodeToString(sum[:8])
+}
+
+// Request is a task as the intake creates it and the worker receives it.
 type Request struct {
 	TaskID         string         `json:"task_id"`
 	SourceChannel  string         `json:"source_channel"`
@@ -36,9 +80,20 @@ type Request struct {
 	AddTests    bool   `json:"add_tests,omitempty"`
 	SlackNotify bool   `json:"slack_notify,omitempty"`
 	Requester   string `json:"requester,omitempty"`
+	Permission  string `json:"permission,omitempty"`
 	Action      string `json:"action,omitempty"`
 	// Revise has the worker start from the patch the task already has.
 	Revise bool `json:"revise,omitempty"`
+	// Autofix marks an automatic fix run triggered after a PR was opened.
+	Autofix bool `json:"autofix,omitempty"`
+}
+
+// flowInput is the input of a state machine execution.
+type flowInput struct {
+	TaskID  string `json:"task_id"`
+	Revise  bool   `json:"revise"`
+	Autofix bool   `json:"autofix"`
+	Reason  string `json:"reason"`
 }
 
 // SourceMetadata is where a request came from.
@@ -60,12 +115,15 @@ type taskStore interface {
 	// reports whether it was.
 	Transition(ctx context.Context, id, from, to, reason string) (bool, error)
 	// Update sets attributes of a task that is in one of the states from, and
-	// reports whether it was.
+	// reports whether it was. A nil value removes the attribute.
 	Update(ctx context.Context, id string, from []string, set map[string]any) (bool, error)
 }
 
-type queue interface {
-	Send(ctx context.Context, body string) error
+// flow drives tasks through the Step Functions state machine.
+type flow interface {
+	Start(ctx context.Context, name string, input any) error
+	Resume(ctx context.Context, token string, output any) error
+	Fail(ctx context.Context, token, cause string) error
 }
 
 // blobs keeps the files of tasks.

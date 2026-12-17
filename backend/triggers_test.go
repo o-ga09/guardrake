@@ -33,7 +33,7 @@ func TestTriggersListWhenTheyRanLast(t *testing.T) {
 }
 
 func TestTurnedOffTriggerStartsNothing(t *testing.T) {
-	a, store, queue, _ := newAPI()
+	a, store, fl, _ := newAPI()
 	if res := call(t, a, apiRequest("PUT", "/triggers/web", "admin", `{"enabled":false}`)); res.StatusCode != 204 {
 		t.Fatalf("status %d: %s", res.StatusCode, res.Body)
 	}
@@ -42,8 +42,8 @@ func TestTurnedOffTriggerStartsNothing(t *testing.T) {
 		t.Errorf("enabled: %+v", got)
 	}
 	res := call(t, a, apiRequest("POST", "/tasks", "admin", `{"repo":"o-ga09/sample","prompt":"x"}`))
-	if res.StatusCode != 409 || len(queue.bodies) != 0 || len(store.records) != 0 {
-		t.Errorf("status %d, %d messages, %d tasks", res.StatusCode, len(queue.bodies), len(store.records))
+	if res.StatusCode != 409 || len(fl.started) != 0 || len(store.records) != 0 {
+		t.Errorf("status %d, %d executions, %d tasks", res.StatusCode, len(fl.started), len(store.records))
 	}
 	if len(store.audit) != 1 || store.audit[0].Target != "web" {
 		t.Errorf("audit %+v", store.audit)
@@ -55,12 +55,12 @@ func TestTurnedOffTriggerStartsNothing(t *testing.T) {
 }
 
 func TestTurnedOffTriggerIgnoresItsWebhook(t *testing.T) {
-	i, store, queue := newIngest()
+	i, store, fl := newIngest()
 	store.settings[settingTriggers] = []byte(`{"disabled":["slack"]}`)
 	body := `{"type":"event_callback","event_id":"e1","event":{"type":"app_mention","text":"<@U1> o-ga09/sample fix it","ts":"1"}}`
 	res := handle(t, i, slackRequest(body, testNow))
-	if res.StatusCode != 200 || len(queue.bodies) != 0 {
-		t.Errorf("status %d, %d messages", res.StatusCode, len(queue.bodies))
+	if res.StatusCode != 200 || len(fl.started) != 0 {
+		t.Errorf("status %d, %d executions", res.StatusCode, len(fl.started))
 	}
 	if store.claimed["slack:e1"] {
 		t.Error("the delivery was kept, so that it would not be tried again")
