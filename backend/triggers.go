@@ -154,8 +154,40 @@ func channelLabel(channel string) string {
 	return channel
 }
 
-// autofix lists the pull requests the service fixes by itself. It does not
-// fix any yet, so the list is empty.
-func (a *api) autofix() (httpResponse, error) {
-	return respondJSON([]struct{}{})
+type autofixItem struct {
+	ID          string `json:"id"`
+	Number      int    `json:"number"`
+	Title       string `json:"title"`
+	Branch      string `json:"branch"`
+	Reason      string `json:"reason"`
+	Status      string `json:"status"`
+	Attempt     int    `json:"attempt"`
+	MaxAttempts int    `json:"maxAttempts"`
+	UpdatedAt   string `json:"updatedAt"`
+}
+
+// autofix lists pull requests that have entered the PR Auto-fix flow.
+func (a *api) autofix(ctx context.Context) (httpResponse, error) {
+	tasks, err := a.tasks(ctx)
+	if err != nil {
+		return httpResponse{}, err
+	}
+	out := []autofixItem{}
+	for _, t := range tasks {
+		if t.PRNumber <= 0 || !validAutofixStatus(t.AutofixStatus) {
+			continue
+		}
+		out = append(out, autofixItem{
+			ID:          t.id(),
+			Number:      t.PRNumber,
+			Title:       t.title(),
+			Branch:      "agent/task-" + t.number(),
+			Reason:      t.AutofixReason,
+			Status:      t.AutofixStatus,
+			Attempt:     t.AutofixAttempt,
+			MaxAttempts: autofixMaxAttempts,
+			UpdatedAt:   isoTime(t.UpdatedAt),
+		})
+	}
+	return respondJSON(out)
 }

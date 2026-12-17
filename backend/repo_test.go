@@ -27,14 +27,23 @@ type fakeHost struct {
 	err    error
 }
 
-func (h *fakeHost) Token(context.Context, string, bool) (string, error) { return "", h.err }
-func (h *fakeHost) Remote(string) string                                { return h.remote }
+func (h *fakeHost) Token(context.Context, string, tokenScope) (string, error) { return "", h.err }
+func (h *fakeHost) Remote(string) string                                      { return h.remote }
 func (h *fakeHost) FindPullRequest(context.Context, string, string, string) (*pullRequest, error) {
 	return h.found, nil
 }
 func (h *fakeHost) OpenPullRequest(_ context.Context, _, _, head, base, _, _ string) (*pullRequest, error) {
 	h.opened = append(h.opened, head+" -> "+base)
 	return &pullRequest{Number: 7, URL: "https://example.test/pr/7"}, nil
+}
+func (h *fakeHost) FailedChecks(context.Context, string, string, string) ([]failedCheck, error) {
+	return nil, h.err
+}
+func (h *fakeHost) ReviewComments(context.Context, string, string, int) ([]reviewComment, error) {
+	return nil, h.err
+}
+func (h *fakeHost) PullRequestHead(context.Context, string, string, int) (string, error) {
+	return "", h.err
 }
 
 func gitIn(t *testing.T, dir string, args ...string) string {
@@ -314,7 +323,7 @@ func TestGitHubAppAsksForATokenOfOneRepository(t *testing.T) {
 			return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), nil
 		},
 	}
-	token, err := app.Token(context.Background(), "o-ga09/sample", false)
+	token, err := app.Token(context.Background(), "o-ga09/sample", tokenReadContents)
 	if err != nil || token != "t" {
 		t.Fatal(token, err)
 	}
@@ -322,7 +331,7 @@ func TestGitHubAppAsksForATokenOfOneRepository(t *testing.T) {
 		t.Errorf("asked %s", asked)
 	}
 	app.appID = ""
-	if _, err := app.Token(context.Background(), "o-ga09/sample", false); !errors.Is(err, errNoApp) {
+	if _, err := app.Token(context.Background(), "o-ga09/sample", tokenReadContents); !errors.Is(err, errNoApp) {
 		t.Errorf("err %v", err)
 	}
 }

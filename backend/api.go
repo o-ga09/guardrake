@@ -179,7 +179,7 @@ func (a *api) route(ctx context.Context, c caller, req httpEvent, body []byte) (
 	case req.RawPath == "/artifacts":
 		return a.artifacts(ctx)
 	case req.RawPath == "/autofix":
-		return a.autofix()
+		return a.autofix(ctx)
 	}
 	return httpResponse{}, failure(http.StatusNotFound, "見つかりません")
 }

@@ -44,6 +44,9 @@ type taskRecord struct {
 	ApprovedAt      int64         `dynamodbav:"approved_at,omitempty"`
 	PRNumber        int           `dynamodbav:"pr_number,omitempty"`
 	PRURL           string        `dynamodbav:"pr_url,omitempty"`
+	AutofixAttempt  int           `dynamodbav:"autofix_attempt,omitempty"`
+	AutofixReason   string        `dynamodbav:"autofix_reason,omitempty"`
+	AutofixStatus   string        `dynamodbav:"autofix_status,omitempty"`
 }
 
 // taskMessage is a later instruction of the user.

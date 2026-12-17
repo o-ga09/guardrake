@@ -104,11 +104,54 @@ func TestArtifactsAreWhatTasksLeft(t *testing.T) {
 	}
 }
 
-func TestAutofixIsEmptyForNow(t *testing.T) {
-	a, _, _, _ := newAPI()
-	res := call(t, a, apiRequest("GET", "/autofix", "viewer", ""))
-	if res.StatusCode != 200 || res.Body != "[]" {
-		t.Errorf("status %d: %s", res.StatusCode, res.Body)
+func TestAutofixListsOnlyTasksWithAutofixState(t *testing.T) {
+	a, store, _, _ := newAPI()
+	// Empty table returns empty JSON array.
+	if res := call(t, a, apiRequest("GET", "/autofix", "viewer", "")); res.StatusCode != 200 || res.Body != "[]" {
+		t.Fatalf("empty: status %d: %s", res.StatusCode, res.Body)
+	}
+
+	// Tasks without autofix_status or without a PR must not appear.
+	store.add(taskRecord{PK: "task#task_1", Status: statusCompleted, PRNumber: 11, UserPrompt: "no autofix", UpdatedAt: 100})
+	store.add(taskRecord{PK: "task#task_2", Status: statusRunning, PRNumber: 0, AutofixStatus: autofixStatusFixing, UserPrompt: "no pr", UpdatedAt: 150})
+	store.add(taskRecord{PK: "task#task_3", Status: statusCompleted, PRNumber: 13, AutofixStatus: "unknown", UserPrompt: "invalid status", UpdatedAt: 160})
+
+	// One task per valid autofix status.
+	statuses := []struct {
+		id      string
+		status  string
+		pr      int
+		attempt int
+		reason  string
+		at      int64
+	}{
+		{"task_10", autofixStatusFixing, 20, 1, "CI が失敗: test", 200},
+		{"task_11", autofixStatusAwaitingApproval, 21, 2, "レビューの指摘: owner", 300},
+		{"task_12", autofixStatusLimitReached, 22, 5, "CI が失敗: lint", 400},
+		{"task_13", autofixStatusApplied, 23, 3, "CI が失敗: build", 500},
+		{"task_14", autofixStatusDiscarded, 24, 1, "レビューの指摘: owner", 600},
+	}
+	for _, s := range statuses {
+		store.add(taskRecord{
+			PK: "task#" + s.id, Status: statusCompleted, PRNumber: s.pr, Title: "PR " + s.id,
+			AutofixStatus: s.status, AutofixAttempt: s.attempt, AutofixReason: s.reason, UpdatedAt: s.at,
+		})
+	}
+
+	got := decode[[]autofixItem](t, call(t, a, apiRequest("GET", "/autofix", "viewer", "")))
+	if len(got) != len(statuses) {
+		t.Fatalf("len %d, got %+v", len(got), got)
+	}
+	// Ordered newest task number first (task_14 .. task_10).
+	for i, want := range []int{4, 3, 2, 1, 0} {
+		s := statuses[want]
+		g := got[i]
+		if g.ID != s.id || g.Number != s.pr || g.Title != "PR "+s.id ||
+			g.Branch != "agent/task-"+s.id[len("task_"):] || g.Reason != s.reason ||
+			g.Status != s.status || g.Attempt != s.attempt || g.MaxAttempts != autofixMaxAttempts ||
+			g.UpdatedAt != isoTime(s.at) {
+			t.Errorf("[%d] got %+v, want %+v", i, g, s)
+		}
 	}
 }
 
