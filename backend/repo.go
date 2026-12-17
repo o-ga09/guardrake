@@ -187,6 +187,9 @@ func (w *repoWorker) publish(ctx context.Context, in repoInput) (repoOutput, err
 	if headSHA != "" {
 		set["head_sha"] = headSHA
 	}
+	if in.Autofix {
+		set["autofix_status"] = autofixStatusApplied
+	}
 	if _, err := w.store.Update(ctx, in.TaskID, from, set); err != nil {
 		return repoOutput{}, err
 	}

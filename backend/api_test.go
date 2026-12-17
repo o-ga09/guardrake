@@ -191,11 +191,14 @@ func TestAPIRevisionResumesFlowAndUpdatesPermission(t *testing.T) {
 func TestAPIDiscardAndRetryFromAwaitingAndEndedStates(t *testing.T) {
 	a, store, fl, blobs := newAPI()
 	awaiting(store, blobs)
+	r := store.records["task_1"]
+	r.AutofixStatus = autofixStatusAwaitingApproval
+	store.add(r)
 	if res := call(t, a, apiRequest("POST", "/tasks/task_1/discard", "approver", "")); res.StatusCode != 204 {
 		t.Fatalf("discard awaiting: status %d", res.StatusCode)
 	}
-	if len(fl.resumed) != 1 || fl.resumed[0].Output != `{"action":"discard"}` || store.status["task_1"] != statusDiscarded {
-		t.Errorf("discard awaiting: status %q, resumed %+v", store.status["task_1"], fl.resumed)
+	if len(fl.resumed) != 1 || fl.resumed[0].Output != `{"action":"discard"}` || store.status["task_1"] != statusDiscarded || store.records["task_1"].AutofixStatus != autofixStatusDiscarded {
+		t.Errorf("discard awaiting: status %q, autofix %q, resumed %+v", store.status["task_1"], store.records["task_1"].AutofixStatus, fl.resumed)
 	}
 
 	// Retry from expired starts a new execution.

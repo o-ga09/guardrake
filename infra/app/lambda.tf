@@ -41,11 +41,17 @@ resource "aws_iam_role_policy" "ingest" {
         Resource = "*"
       },
       {
+        Effect   = "Allow"
+        Action   = "s3:PutObject"
+        Resource = "${local.data.bucket.arn}/artifacts/*"
+      },
+      {
         Effect = "Allow"
         Action = "ssm:GetParameter"
         Resource = [
           "${local.parameters}/github-webhook-secret",
           "${local.parameters}/slack-signing-secret",
+          "${local.parameters}/github-app-private-key",
         ]
       },
     ]
@@ -115,12 +121,15 @@ resource "aws_lambda_function" "ingest" {
   timeout       = 10
   environment {
     variables = {
-      GUARDRAKE_ROLE          = "ingest"
-      TABLE_NAME              = local.data.table.name
-      STATE_MACHINE_ARN       = aws_sfn_state_machine.task.arn
-      ALLOWED_REPOS           = join(",", var.allowed_repos)
-      GITHUB_SECRET_PARAMETER = "/guardrake/${var.env}/github-webhook-secret"
-      SLACK_SECRET_PARAMETER  = "/guardrake/${var.env}/slack-signing-secret"
+      GUARDRAKE_ROLE           = "ingest"
+      TABLE_NAME               = local.data.table.name
+      BUCKET_NAME              = local.data.bucket.name
+      STATE_MACHINE_ARN        = aws_sfn_state_machine.task.arn
+      ALLOWED_REPOS            = join(",", var.allowed_repos)
+      GITHUB_SECRET_PARAMETER  = "/guardrake/${var.env}/github-webhook-secret"
+      SLACK_SECRET_PARAMETER   = "/guardrake/${var.env}/slack-signing-secret"
+      GITHUB_APP_ID            = var.github_app_id
+      GITHUB_APP_KEY_PARAMETER = "/guardrake/${var.env}/github-app-private-key"
     }
   }
   lifecycle {

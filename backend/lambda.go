@@ -89,8 +89,29 @@ func serve(ctx context.Context) error {
 	return nil
 }
 
+func newGitHubApp(parameters *ssm.Client, keyParameter string) *githubApp {
+	return &githubApp{
+		appID:  os.Getenv("GITHUB_APP_ID"),
+		apiURL: "https://api.github.com",
+		gitURL: "https://github.com",
+		// Read on every use, so that a key registered or rotated later is
+		// taken without a deploy.
+		privateKey: func(ctx context.Context) (string, error) {
+			out, err := parameters.GetParameter(ctx, &ssm.GetParameterInput{
+				Name: aws.String(keyParameter), WithDecryption: aws.Bool(true),
+			})
+			if err != nil {
+				return "", err
+			}
+			return aws.ToString(out.Parameter.Value), nil
+		},
+		now: time.Now,
+	}
+}
+
 func newLambdaIngest(cfg aws.Config) (*ingest, error) {
-	v, err := env("TABLE_NAME", "STATE_MACHINE_ARN", "ALLOWED_REPOS", "GITHUB_SECRET_PARAMETER", "SLACK_SECRET_PARAMETER")
+	v, err := env("TABLE_NAME", "BUCKET_NAME", "STATE_MACHINE_ARN", "ALLOWED_REPOS",
+		"GITHUB_SECRET_PARAMETER", "SLACK_SECRET_PARAMETER", "GITHUB_APP_KEY_PARAMETER")
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +123,8 @@ func newLambdaIngest(cfg aws.Config) (*ingest, error) {
 		store:    store,
 		settings: store,
 		flow:     &sfnFlow{client: sfn.NewFromConfig(cfg), arn: v["STATE_MACHINE_ARN"]},
+		blobs:    &s3Blobs{client: s3.NewFromConfig(cfg), bucket: v["BUCKET_NAME"]},
+		host:     newGitHubApp(parameters, v["GITHUB_APP_KEY_PARAMETER"]),
 		repos:    strings.Split(v["ALLOWED_REPOS"], ","),
 		secret: func(ctx context.Context, source string) (string, error) {
 			if s, ok := cache.Load(source); ok {
@@ -166,23 +189,7 @@ func newLambdaRepo(cfg aws.Config) (*repoWorker, error) {
 		store: &dynamoStore{client: dynamodb.NewFromConfig(cfg), table: v["TABLE_NAME"]},
 		blobs: &s3Blobs{client: s3.NewFromConfig(cfg), bucket: v["BUCKET_NAME"]},
 		repos: strings.Split(v["ALLOWED_REPOS"], ","),
-		host: &githubApp{
-			appID:  os.Getenv("GITHUB_APP_ID"),
-			apiURL: "https://api.github.com",
-			gitURL: "https://github.com",
-			// Read on every use, so that a key registered or rotated later
-			// is taken without a deploy.
-			privateKey: func(ctx context.Context) (string, error) {
-				out, err := parameters.GetParameter(ctx, &ssm.GetParameterInput{
-					Name: aws.String(v["GITHUB_APP_KEY_PARAMETER"]), WithDecryption: aws.Bool(true),
-				})
-				if err != nil {
-					return "", err
-				}
-				return aws.ToString(out.Parameter.Value), nil
-			},
-			now: time.Now,
-		},
+		host:  newGitHubApp(parameters, v["GITHUB_APP_KEY_PARAMETER"]),
 	}, nil
 }
 

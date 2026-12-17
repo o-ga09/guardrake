@@ -113,7 +113,6 @@ type auditEntry struct {
 // appStore is what the web API and the function of the repository keep.
 type appStore interface {
 	taskStore
-	Get(ctx context.Context, id string) (taskRecord, bool, error)
 	List(ctx context.Context) ([]taskRecord, error)
 	// Setting reads into out, which keeps its values when nothing is saved.
 	Setting(ctx context.Context, name string, out any) error

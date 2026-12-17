@@ -675,20 +675,28 @@ func (a *api) act(ctx context.Context, c caller, requestID, id, action string, b
 }
 
 func (a *api) discard(ctx context.Context, c caller, t taskRecord, target string) error {
+	set := map[string]any{
+		"status": statusDiscarded, "reason": "", "wait_token": nil, "wait_kind": nil,
+	}
+	if t.AutofixStatus == autofixStatusAwaitingApproval || t.AutofixStatus == autofixStatusFixing {
+		set["autofix_status"] = autofixStatusDiscarded
+	}
 	switch t.Status {
 	case statusAwaitingApproval:
 		if t.WaitKind != waitKindApproval || t.WaitToken == "" {
 			return errState
 		}
-		if err := a.update(ctx, t.id(), []string{statusAwaitingApproval}, map[string]any{
-			"status": statusDiscarded, "reason": "", "wait_token": nil, "wait_kind": nil,
-		}); err != nil {
+		if err := a.update(ctx, t.id(), []string{statusAwaitingApproval}, set); err != nil {
 			return err
 		}
 		if err := a.ingest.flow.Resume(ctx, t.WaitToken, map[string]string{"action": "discard"}); err != nil {
-			_, undo := a.store.Update(ctx, t.id(), []string{statusDiscarded}, map[string]any{
+			rollback := map[string]any{
 				"status": statusAwaitingApproval, "reason": t.Reason, "wait_token": t.WaitToken, "wait_kind": t.WaitKind,
-			})
+			}
+			if _, ok := set["autofix_status"]; ok {
+				rollback["autofix_status"] = t.AutofixStatus
+			}
+			_, undo := a.store.Update(ctx, t.id(), []string{statusDiscarded}, rollback)
 			if errors.Is(err, errStaleToken) {
 				if undo != nil {
 					return undo
@@ -699,9 +707,7 @@ func (a *api) discard(ctx context.Context, c caller, t taskRecord, target string
 		}
 		return a.audit(ctx, c, "タスクを破棄", target)
 	case statusFailed, statusExpired:
-		if err := a.update(ctx, t.id(), []string{t.Status}, map[string]any{
-			"status": statusDiscarded, "reason": "", "wait_token": nil, "wait_kind": nil,
-		}); err != nil {
+		if err := a.update(ctx, t.id(), []string{t.Status}, set); err != nil {
 			return err
 		}
 		return a.audit(ctx, c, "タスクを破棄", target)
