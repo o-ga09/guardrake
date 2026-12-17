@@ -9,7 +9,7 @@
 | ログイン | - | `Login` |
 | トリガー | - | `Triggers` |
 | Artifact | - | `Artifacts` |
-| PR 自動修正 | - | `AutoFix` |
+| PR 自動修正 | [autofix.md](screens/autofix.md) | `AutoFix` |
 | サンドボックス設定 | [sandbox.md](screens/sandbox.md) | `Sandbox` |
 | 連携 | [integrations.md](screens/integrations.md) | `Integrations` |
 | セキュリティガード | [security.md](screens/security.md) | `Security` |
