@@ -296,16 +296,19 @@ func (i *ingest) githubAutofix(ctx context.Context, event, deliveryID string, bo
 
 	msgText := fmt.Sprintf("[PR Auto-fix #%d] %s\n詳細ログ: %s\n\n%s",
 		attempt, reason, logKey, trimHeadTail(summary, autofixMessageLimit/2, autofixMessageLimit/2))
-	updatedMessages := append(slices.Clone(task.Messages), taskMessage{Text: msgText, At: i.now().Unix()})
+	updatedMessages := append(slices.Clone(task.Messages), taskMessage{
+		Text: msgText, At: i.now().Unix(), Kind: messageKindAutofix,
+	})
 
 	claimed, err := i.store.ClaimAutofix(ctx, task.id(), ev.headSHA, map[string]any{
-		"last_autofix_sha": ev.headSHA,
-		"autofix_attempt":  attempt,
-		"autofix_reason":   reason,
-		"autofix_status":   autofixStatusFixing,
-		"messages":         updatedMessages,
-		"wait_token":       nil,
-		"wait_kind":        nil,
+		"last_autofix_sha":   ev.headSHA,
+		"autofix_attempt":    attempt,
+		"autofix_reason":     reason,
+		"autofix_status":     autofixStatusFixing,
+		"autofix_started_at": i.now().Unix(),
+		"messages":           updatedMessages,
+		"wait_token":         nil,
+		"wait_kind":          nil,
 	})
 	if err != nil {
 		return httpResponse{}, err
@@ -316,13 +319,14 @@ func (i *ingest) githubAutofix(ctx context.Context, event, deliveryID string, bo
 
 	if err = i.flow.Resume(ctx, task.WaitToken, map[string]string{"action": "autofix"}); err != nil {
 		rollback := map[string]any{
-			"last_autofix_sha": task.LastAutofixSHA,
-			"autofix_attempt":  task.AutofixAttempt,
-			"autofix_reason":   task.AutofixReason,
-			"autofix_status":   task.AutofixStatus,
-			"messages":         task.Messages,
-			"wait_token":       task.WaitToken,
-			"wait_kind":        task.WaitKind,
+			"last_autofix_sha":   task.LastAutofixSHA,
+			"autofix_attempt":    task.AutofixAttempt,
+			"autofix_reason":     task.AutofixReason,
+			"autofix_status":     task.AutofixStatus,
+			"autofix_started_at": task.AutofixStartedAt,
+			"messages":           task.Messages,
+			"wait_token":         task.WaitToken,
+			"wait_kind":          task.WaitKind,
 		}
 		_, undo := i.store.Update(context.WithoutCancel(ctx), task.id(), []string{task.Status}, rollback)
 		if errors.Is(err, errStaleToken) {

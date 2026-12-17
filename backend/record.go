@@ -44,15 +44,17 @@ type taskRecord struct {
 	ApprovedAt      int64         `dynamodbav:"approved_at,omitempty"`
 	PRNumber        int           `dynamodbav:"pr_number,omitempty"`
 	PRURL           string        `dynamodbav:"pr_url,omitempty"`
-	AutofixAttempt  int           `dynamodbav:"autofix_attempt,omitempty"`
-	AutofixReason   string        `dynamodbav:"autofix_reason,omitempty"`
-	AutofixStatus   string        `dynamodbav:"autofix_status,omitempty"`
+	AutofixAttempt   int           `dynamodbav:"autofix_attempt,omitempty"`
+	AutofixReason    string        `dynamodbav:"autofix_reason,omitempty"`
+	AutofixStatus    string        `dynamodbav:"autofix_status,omitempty"`
+	AutofixStartedAt int64         `dynamodbav:"autofix_started_at,omitempty"`
 }
 
-// taskMessage is a later instruction of the user.
+// taskMessage is a later instruction of the user or an Auto-fix trigger note.
 type taskMessage struct {
 	Text string `dynamodbav:"text"`
 	At   int64  `dynamodbav:"at"`
+	Kind string `dynamodbav:"kind,omitempty"`
 }
 
 func newTaskRecord(r Request, now time.Time) taskRecord {
@@ -87,16 +89,22 @@ func (t taskRecord) title() string {
 	return line
 }
 
-// request is the task as a message of a queue.
+// request is the task as a message of a queue. Untrusted Auto-fix inputs are
+// kept separate from user instructions.
 func (t taskRecord) request() Request {
 	prompt := t.UserPrompt
+	var autofixInput string
 	for _, m := range t.Messages {
+		if m.Kind == messageKindAutofix {
+			autofixInput = m.Text
+			continue
+		}
 		prompt += "\n\n" + m.Text
 	}
 	return Request{
 		TaskID: t.id(), SourceChannel: t.SourceChannel, Status: "pending", UserPrompt: prompt,
 		SourceMetadata: SourceMetadata{Repo: t.Repo, Branch: t.Branch, IssueNumber: t.IssueNumber, SlackThreadTS: t.SlackThreadTS},
-		TimeoutMinutes: t.TimeoutMinutes, AddTests: t.AddTests,
+		TimeoutMinutes: t.TimeoutMinutes, AddTests: t.AddTests, AutofixInput: autofixInput,
 	}
 }
 

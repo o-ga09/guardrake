@@ -78,13 +78,17 @@ func (w *repoWorker) prepare(ctx context.Context, in repoInput) (repoOutput, err
 // fetch makes dir a repository that holds one commit of the remote, and returns
 // the commit.
 func (w *repoWorker) fetch(ctx context.Context, g git, repo, ref string) (string, error) {
+	return w.fetchDepth(ctx, g, repo, ref, 1)
+}
+
+func (w *repoWorker) fetchDepth(ctx context.Context, g git, repo, ref string, depth int) (string, error) {
 	if !slices.Contains(w.repos, repo) {
 		return "", errors.New("the repository is not allowed: " + repo)
 	}
 	if _, err := g.run(ctx, nil, "init", "--quiet"); err != nil {
 		return "", err
 	}
-	if _, err := g.run(ctx, nil, "fetch", "--quiet", "--depth=1", "--no-tags", w.host.Remote(repo), ref); err != nil {
+	if _, err := g.run(ctx, nil, "fetch", "--quiet", fmt.Sprintf("--depth=%d", depth), "--no-tags", w.host.Remote(repo), ref); err != nil {
 		return "", err
 	}
 	sha, err := g.run(ctx, nil, "rev-parse", "FETCH_HEAD")
@@ -231,15 +235,43 @@ func (w *repoWorker) pullRequest(ctx context.Context, task taskRecord, autofix b
 		return nil, "", err
 	}
 	defer os.RemoveAll(dir)
-	g := git{dir: dir, env: basicAuth(token)}
-	baseRef := task.BaseSHA
+	// A fixed author and time give the same commit when this runs again.
+	// Auto-fix uses its start time rather than approval time so retries and
+	// auto-published commits stay deterministic.
+	commitTime := task.ApprovedAt
+	if autofix {
+		commitTime = task.AutofixStartedAt
+		if commitTime == 0 {
+			commitTime = task.UpdatedAt
+		}
+	}
+	date := time.Unix(commitTime, 0).UTC().Format(time.RFC3339)
+	g := git{dir: dir, env: append(basicAuth(token),
+		"GIT_AUTHOR_NAME=guardrake", "GIT_AUTHOR_EMAIL=guardrake@users.noreply.github.com", "GIT_AUTHOR_DATE="+date,
+		"GIT_COMMITTER_NAME=guardrake", "GIT_COMMITTER_EMAIL=guardrake@users.noreply.github.com", "GIT_COMMITTER_DATE="+date,
+	)}
+	var remoteHead string
 	if existing != nil {
-		baseRef = "refs/heads/" + head
+		if remoteHead, err = w.fetchDepth(ctx, g, task.Repo, "refs/heads/"+head, 2); err != nil {
+			return nil, "", err
+		}
+		// If a previous attempt already pushed this exact commit onto
+		// task.HeadSHA, return it idempotently instead of failing git apply.
+		if task.HeadSHA != "" && remoteHead != task.HeadSHA {
+			if parentRaw, pErr := g.run(ctx, nil, "rev-parse", remoteHead+"^"); pErr == nil && strings.TrimSpace(string(parentRaw)) == task.HeadSHA {
+				if same, err := sameCommit(ctx, g, task.HeadSHA, remoteHead, patch, task.title()); err != nil {
+					return nil, "", err
+				} else if same {
+					return existing, remoteHead, nil
+				}
+			}
+		}
+	} else {
+		if remoteHead, err = w.fetch(ctx, g, task.Repo, task.BaseSHA); err != nil {
+			return nil, "", err
+		}
 	}
-	if _, err := w.fetch(ctx, g, task.Repo, baseRef); err != nil {
-		return nil, "", err
-	}
-	if _, err := g.run(ctx, nil, "checkout", "--quiet", "--detach", "FETCH_HEAD"); err != nil {
+	if _, err := g.run(ctx, nil, "checkout", "--quiet", "--force", "--detach", remoteHead); err != nil {
 		return nil, "", err
 	}
 	if _, err := g.run(ctx, patch, "apply", "--index", "--whitespace=nowarn"); err != nil {
@@ -248,16 +280,6 @@ func (w *repoWorker) pullRequest(ctx context.Context, task taskRecord, autofix b
 	if err := inspect(ctx, g, security); err != nil {
 		return nil, "", err
 	}
-	// A fixed author and time give the same commit when this runs again.
-	commitTime := task.ApprovedAt
-	if commitTime == 0 {
-		commitTime = task.UpdatedAt
-	}
-	date := time.Unix(commitTime, 0).UTC().Format(time.RFC3339)
-	g.env = append(g.env,
-		"GIT_AUTHOR_NAME=guardrake", "GIT_AUTHOR_EMAIL=guardrake@users.noreply.github.com", "GIT_AUTHOR_DATE="+date,
-		"GIT_COMMITTER_NAME=guardrake", "GIT_COMMITTER_EMAIL=guardrake@users.noreply.github.com", "GIT_COMMITTER_DATE="+date,
-	)
 	if _, err := g.run(ctx, nil, "commit", "--quiet", "--no-gpg-sign", "-m", task.title()); err != nil {
 		return nil, "", err
 	}
@@ -279,6 +301,28 @@ func (w *repoWorker) pullRequest(ctx context.Context, task taskRecord, autofix b
 	}
 	pr, err := w.host.OpenPullRequest(ctx, token, task.Repo, head, task.Branch, task.title(), body)
 	return pr, headSHA, err
+}
+
+// sameCommit reports whether applying patch on parent with g's fixed commit
+// identity reproduces wantSHA.
+func sameCommit(ctx context.Context, g git, parent, wantSHA string, patch []byte, message string) (bool, error) {
+	if _, err := g.run(ctx, nil, "checkout", "--quiet", "--force", "--detach", parent); err != nil {
+		return false, err
+	}
+	if _, err := g.run(ctx, patch, "apply", "--index", "--whitespace=nowarn"); err != nil {
+		// Patch does not apply on parent, so wantSHA is not our commit.
+		_, _ = g.run(ctx, nil, "reset", "--quiet", "--hard")
+		_, _ = g.run(ctx, nil, "clean", "-fd", "--quiet")
+		return false, nil
+	}
+	if _, err := g.run(ctx, nil, "commit", "--quiet", "--no-gpg-sign", "-m", message); err != nil {
+		return false, err
+	}
+	got, err := g.run(ctx, nil, "rev-parse", "HEAD")
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(string(got)) == wantSHA, nil
 }
 
 // inspect looks at what is staged, as git itself sees it, and refuses what a
