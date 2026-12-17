@@ -240,6 +240,222 @@ func TestPublishAutoFixAddsCommitAndAuditsPermissionLevel(t *testing.T) {
 	}
 }
 
+func makePatchFromBranch(t *testing.T, remote, branch string, files map[string]string) []byte {
+	t.Helper()
+	clone := t.TempDir()
+	gitIn(t, clone, "clone", "--quiet", "--branch", branch, remote, ".")
+	for name, content := range files {
+		path := filepath.Join(clone, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitIn(t, clone, "add", "--all")
+	return []byte(gitIn(t, clone, "diff", "--cached", "--binary", "--full-index", "--no-renames"))
+}
+
+func pushCommitToBranch(t *testing.T, remote, branch string, files map[string]string, message string) string {
+	t.Helper()
+	clone := t.TempDir()
+	gitIn(t, clone, "clone", "--quiet", "--branch", branch, remote, ".")
+	for name, content := range files {
+		path := filepath.Join(clone, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitIn(t, clone, "add", "--all")
+	gitIn(t, clone, "commit", "--quiet", "-m", message)
+	gitIn(t, clone, "push", "--quiet", "origin", branch)
+	return strings.TrimSpace(gitIn(t, clone, "rev-parse", "HEAD"))
+}
+
+func TestPrepareAutofixArchivesPRHeadAndUpdatesHeadSHA(t *testing.T) {
+	w, store, blobs, host := newRepoWorker(t)
+	approved(t, store, blobs, host.remote, map[string]string{"main.go": "package main\n\n// first\n"})
+	if _, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1"}); err != nil {
+		t.Fatal(err)
+	}
+	reviewerSHA := pushCommitToBranch(t, host.remote, "agent/task-1", map[string]string{"notes.txt": "reviewer\n"}, "reviewer commit")
+
+	out, err := w.handle(context.Background(), repoInput{Action: actionPrepare, TaskID: "task_1", Revise: true, Autofix: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.records["task_1"].HeadSHA != reviewerSHA || !out.Request.Autofix {
+		t.Fatalf("head_sha %q want %q, req %+v", store.records["task_1"].HeadSHA, reviewerSHA, out.Request)
+	}
+	data, err := blobs.Get(context.Background(), "workspaces/task_1.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz, err := gzip.NewReader(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for tr := tar.NewReader(gz); ; {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Typeflag == tar.TypeReg {
+			names = append(names, h.Name)
+		}
+	}
+	if !strings.Contains(strings.Join(names, ","), "notes.txt") {
+		t.Errorf("archive did not come from PR head: %v", names)
+	}
+}
+
+func TestPublishAutoFixIsIdempotentOnRetry(t *testing.T) {
+	w, store, blobs, host := newRepoWorker(t)
+	approved(t, store, blobs, host.remote, map[string]string{"main.go": "package main\n\n// first\n"})
+	if _, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1"}); err != nil {
+		t.Fatal(err)
+	}
+	firstSHA := store.records["task_1"].HeadSHA
+	host.found = &pullRequest{Number: 7, URL: "https://example.test/pr/7"}
+
+	patch := makePatchFromBranch(t, host.remote, "agent/task-1", map[string]string{"main.go": "package main\n\n// first\n// autofix\n"})
+	blobs["artifacts/task_1/patch.diff"] = patch
+	startedAt := testNow.Unix()
+	store.add(taskRecord{
+		PK: "task#task_1", Status: statusRunning, Repo: "o-ga09/sample", Branch: "main", UserPrompt: "fix",
+		BaseSHA: store.records["task_1"].BaseSHA, HeadSHA: firstSHA, PatchSHA256: digest(patch),
+		Permission: permissionAutoEdit, AutofixStartedAt: startedAt, UpdatedAt: startedAt + 60,
+	})
+
+	out1, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1", Autofix: true})
+	if err != nil || out1.Outcome != "published" {
+		t.Fatalf("first publish: out %+v, err %v", out1, err)
+	}
+	// Simulate a retry after push succeeded before DynamoDB was updated.
+	r := store.records["task_1"]
+	r.Status = statusRunning
+	r.HeadSHA = firstSHA
+	r.UpdatedAt = startedAt + 120
+	store.add(r)
+
+	out2, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1", Autofix: true})
+	if err != nil || out2.Outcome != "published" {
+		t.Fatalf("retry publish: out %+v, err %v", out2, err)
+	}
+	if out1.HeadSHA != out2.HeadSHA {
+		t.Errorf("retry produced different commit: %s vs %s", out1.HeadSHA, out2.HeadSHA)
+	}
+	// Commit count from main to agent/task-1 should be 2 (initial + 1 autofix), not 3.
+	if count := strings.TrimSpace(gitIn(t, host.remote, "rev-list", "--count", "main..agent/task-1")); count != "2" {
+		t.Errorf("commit count = %s, want 2", count)
+	}
+}
+
+func TestPublishAutoFixAppliesOnReviewerCommitOrRejectsConflict(t *testing.T) {
+	t.Run("non-conflicting reviewer commit is preserved", func(t *testing.T) {
+		w, store, blobs, host := newRepoWorker(t)
+		approved(t, store, blobs, host.remote, map[string]string{"main.go": "package main\n\n// first\n"})
+		if _, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1"}); err != nil {
+			t.Fatal(err)
+		}
+		startSHA := store.records["task_1"].HeadSHA
+		host.found = &pullRequest{Number: 7, URL: "https://example.test/pr/7"}
+
+		// Auto-fix patch modifies main.go based on startSHA.
+		patch := makePatchFromBranch(t, host.remote, "agent/task-1", map[string]string{"main.go": "package main\n\n// first\n// autofix\n"})
+		blobs["artifacts/task_1/patch.diff"] = patch
+
+		// Reviewer adds an unrelated file on the PR branch before publish runs.
+		reviewerSHA := pushCommitToBranch(t, host.remote, "agent/task-1", map[string]string{"review.txt": "note\n"}, "reviewer note")
+
+		store.add(taskRecord{
+			PK: "task#task_1", Status: statusRunning, Repo: "o-ga09/sample", Branch: "main", UserPrompt: "fix",
+			BaseSHA: store.records["task_1"].BaseSHA, HeadSHA: startSHA, PatchSHA256: digest(patch),
+			Permission: permissionAutoEdit, AutofixStartedAt: testNow.Unix(),
+		})
+		out, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1", Autofix: true})
+		if err != nil || out.Outcome != "published" {
+			t.Fatalf("out %+v, err %v", out, err)
+		}
+		if parent := strings.TrimSpace(gitIn(t, host.remote, "rev-parse", "agent/task-1^")); parent != reviewerSHA {
+			t.Errorf("reviewer commit lost: parent %s, want %s", parent, reviewerSHA)
+		}
+		if got := gitIn(t, host.remote, "show", "agent/task-1:review.txt"); got != "note\n" {
+			t.Errorf("review.txt = %q", got)
+		}
+	})
+
+	t.Run("conflicting reviewer commit rejects cleanly", func(t *testing.T) {
+		w, store, blobs, host := newRepoWorker(t)
+		approved(t, store, blobs, host.remote, map[string]string{"main.go": "package main\n\n// first\n"})
+		if _, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1"}); err != nil {
+			t.Fatal(err)
+		}
+		startSHA := store.records["task_1"].HeadSHA
+		host.found = &pullRequest{Number: 7, URL: "https://example.test/pr/7"}
+
+		patch := makePatchFromBranch(t, host.remote, "agent/task-1", map[string]string{"main.go": "package main\n\n// autofix change\n"})
+		blobs["artifacts/task_1/patch.diff"] = patch
+		reviewerSHA := pushCommitToBranch(t, host.remote, "agent/task-1", map[string]string{"main.go": "package main\n\n// reviewer rewrite\n"}, "reviewer conflict")
+
+		store.add(taskRecord{
+			PK: "task#task_1", Status: statusRunning, Repo: "o-ga09/sample", Branch: "main", UserPrompt: "fix",
+			BaseSHA: store.records["task_1"].BaseSHA, HeadSHA: startSHA, PatchSHA256: digest(patch),
+			Permission: permissionAutoEdit, AutofixStartedAt: testNow.Unix(),
+		})
+		out, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1", Autofix: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Outcome != "rejected" {
+			t.Fatalf("out %+v, want rejected", out)
+		}
+		if head := strings.TrimSpace(gitIn(t, host.remote, "rev-parse", "agent/task-1")); head != reviewerSHA {
+			t.Errorf("branch modified on conflict: %s vs %s", head, reviewerSHA)
+		}
+	})
+}
+
+func TestPublishAutoFixBypassStillEnforcesInspect(t *testing.T) {
+	w, store, blobs, host := newRepoWorker(t)
+	approved(t, store, blobs, host.remote, map[string]string{"main.go": "package main\n\n// first\n"})
+	if _, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1"}); err != nil {
+		t.Fatal(err)
+	}
+	firstSHA := store.records["task_1"].HeadSHA
+	host.found = &pullRequest{Number: 7, URL: "https://example.test/pr/7"}
+
+	patch := makePatchFromBranch(t, host.remote, "agent/task-1", map[string]string{".github/workflows/ci.yml": "on: push\n"})
+	blobs["artifacts/task_1/patch.diff"] = patch
+	store.add(taskRecord{
+		PK: "task#task_1", Status: statusRunning, Repo: "o-ga09/sample", Branch: "main", UserPrompt: "fix",
+		BaseSHA: store.records["task_1"].BaseSHA, HeadSHA: firstSHA, PatchSHA256: digest(patch),
+		Permission: permissionBypass, AutofixStartedAt: testNow.Unix(),
+	})
+
+	out, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1", Autofix: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Outcome != "rejected" {
+		t.Fatalf("out %+v, want rejected", out)
+	}
+	if last := store.audit[len(store.audit)-1]; last.Actor != permissionBypass || last.Result != "blocked" {
+		t.Errorf("audit %+v", last)
+	}
+	if head := strings.TrimSpace(gitIn(t, host.remote, "rev-parse", "agent/task-1")); head != firstSHA {
+		t.Errorf("forbidden patch was pushed: %s", head)
+	}
+}
+
 func TestPublishRefuses(t *testing.T) {
 	for name, files := range map[string]map[string]string{
 		"a workflow": {".github/workflows/ci.yml": "on: push\n"},

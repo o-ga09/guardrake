@@ -43,6 +43,8 @@ const (
 	autofixStatusLimitReached     = "limit_reached"
 	autofixStatusApplied          = "applied"
 	autofixStatusDiscarded        = "discarded"
+
+	messageKindAutofix = "autofix"
 )
 
 // errStaleToken reports that a task token has already been used or timed out.
@@ -99,6 +101,8 @@ type Request struct {
 	Revise bool `json:"revise,omitempty"`
 	// Autofix marks an automatic fix run triggered after a PR was opened.
 	Autofix bool `json:"autofix,omitempty"`
+	// AutofixInput holds untrusted CI logs or review comments for Auto-fix.
+	AutofixInput string `json:"autofix_input,omitempty"`
 }
 
 // flowInput is the input of a state machine execution.
