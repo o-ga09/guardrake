@@ -95,7 +95,7 @@ func (w *repoWorker) workspace(ctx context.Context, task taskRecord, autofix boo
 	if !validBranch(task.Branch) {
 		return errors.New("not a branch: " + task.Branch)
 	}
-	token, err := w.host.Token(ctx, task.Repo, false)
+	token, err := w.host.Token(ctx, task.Repo, tokenReadContents)
 	if err != nil {
 		return err
 	}
@@ -197,7 +197,7 @@ func (w *repoWorker) publish(ctx context.Context, in repoInput) (repoOutput, err
 }
 
 func (w *repoWorker) pullRequest(ctx context.Context, task taskRecord, autofix bool) (*pullRequest, string, error) {
-	token, err := w.host.Token(ctx, task.Repo, true)
+	token, err := w.host.Token(ctx, task.Repo, tokenWritePR)
 	if err != nil {
 		return nil, "", err
 	}

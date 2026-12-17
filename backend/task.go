@@ -35,6 +35,14 @@ const (
 	// Actions of the repository function invoked by the state machine.
 	actionPrepare = "prepare"
 	actionPublish = "publish"
+
+	// Auto-fix attempt limit and statuses, matching web/lib/api/schemas.ts.
+	autofixMaxAttempts            = 5
+	autofixStatusFixing           = "fixing"
+	autofixStatusAwaitingApproval = "awaiting_approval"
+	autofixStatusLimitReached     = "limit_reached"
+	autofixStatusApplied          = "applied"
+	autofixStatusDiscarded        = "discarded"
 )
 
 // errStaleToken reports that a task token has already been used or timed out.
@@ -42,6 +50,11 @@ var errStaleToken = errors.New("the task token is no longer valid")
 
 func validPermission(p string) bool {
 	return p == permissionAsk || p == permissionAutoEdit || p == permissionPlan || p == permissionBypass
+}
+
+func validAutofixStatus(s string) bool {
+	return s == autofixStatusFixing || s == autofixStatusAwaitingApproval ||
+		s == autofixStatusLimitReached || s == autofixStatusApplied || s == autofixStatusDiscarded
 }
 
 // executionName turns an arbitrary delivery key into a deterministic Step
