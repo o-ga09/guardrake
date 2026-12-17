@@ -43,6 +43,10 @@ func (s *fakeStore) Update(_ context.Context, id string, from []string, set map[
 		return false, err
 	}
 	for name, value := range set {
+		if value == nil {
+			delete(item, name)
+			continue
+		}
 		if item[name], err = attributevalue.Marshal(value); err != nil {
 			return false, err
 		}
@@ -128,16 +132,62 @@ func (s *fakeStore) Transition(_ context.Context, id, from, to, reason string) (
 	return true, nil
 }
 
-type fakeQueue struct {
-	bodies []string
-	err    error
+type startedFlow struct {
+	Name  string
+	Input flowInput
+	Raw   string
 }
 
-func (q *fakeQueue) Send(_ context.Context, body string) error {
-	if q.err != nil {
-		return q.err
+type resumedFlow struct {
+	Token  string
+	Output string
+}
+
+type failedFlow struct {
+	Token string
+	Cause string
+}
+
+type fakeFlow struct {
+	started   []startedFlow
+	resumed   []resumedFlow
+	failed    []failedFlow
+	startErr  error
+	resumeErr error
+	failErr   error
+}
+
+func (f *fakeFlow) Start(_ context.Context, name string, input any) error {
+	if f.startErr != nil {
+		return f.startErr
 	}
-	q.bodies = append(q.bodies, body)
+	data, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	var fi flowInput
+	_ = json.Unmarshal(data, &fi)
+	f.started = append(f.started, startedFlow{Name: name, Input: fi, Raw: string(data)})
+	return nil
+}
+
+func (f *fakeFlow) Resume(_ context.Context, token string, output any) error {
+	if f.resumeErr != nil {
+		return f.resumeErr
+	}
+	data, err := json.Marshal(output)
+	if err != nil {
+		return err
+	}
+	f.resumed = append(f.resumed, resumedFlow{Token: token, Output: string(data)})
+	return nil
+}
+
+func (f *fakeFlow) Fail(_ context.Context, token, cause string) error {
+	if f.failErr != nil {
+		return f.failErr
+	}
+	f.failed = append(f.failed, failedFlow{Token: token, Cause: cause})
 	return nil
 }
 

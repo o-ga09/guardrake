@@ -1,0 +1,565 @@
+{
+  "Comment": "guardrake task orchestration: Prepare -> RunAgent -> AwaitApproval -> Publish -> WaitForCI",
+  "StartAt": "Prepare",
+  "States": {
+    "Prepare": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${repo_function_arn}",
+        "Payload": {
+          "action": "prepare",
+          "task_id.$": "$.task_id",
+          "revise.$": "$.revise",
+          "autofix.$": "$.autofix"
+        }
+      },
+      "ResultSelector": {
+        "request.$": "$.Payload.request",
+        "retention_seconds.$": "$.Payload.retention_seconds"
+      },
+      "ResultPath": "$.prepare",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "MarkFailedFromError"
+        }
+      ],
+      "Next": "RunAgent"
+    },
+    "RunAgent": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sqs:sendMessage.waitForTaskToken",
+      "TimeoutSeconds": 1860,
+      "Parameters": {
+        "QueueUrl": "${tasks_queue_url}",
+        "MessageBody": {
+          "request.$": "$.prepare.request",
+          "task_token.$": "$$.Task.Token"
+        }
+      },
+      "ResultPath": "$.agent",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.Timeout"],
+          "ResultPath": "$.error",
+          "Next": "MarkFailedTimeout"
+        },
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "MarkFailedFromError"
+        }
+      ],
+      "Next": "CheckAgent"
+    },
+    "CheckAgent": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "And": [
+            {
+              "Variable": "$.agent.passed",
+              "BooleanEquals": true
+            },
+            {
+              "Variable": "$.agent.has_patch",
+              "BooleanEquals": true
+            }
+          ],
+          "Next": "CheckAutofixMode"
+        }
+      ],
+      "Default": "MarkFailedFromAgent"
+    },
+    "CheckAutofixMode": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.autofix",
+          "BooleanEquals": true,
+          "Next": "GetPermissionBeforePublish"
+        }
+      ],
+      "Default": "ClearReasonForApproval"
+    },
+    "GetPermissionBeforePublish": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:getItem",
+      "Parameters": {
+        "TableName": "${table_name}",
+        "Key": {
+          "pk": {
+            "S.$": "States.Format('task#{}', $.task_id)"
+          }
+        },
+        "ConsistentRead": true
+      },
+      "ResultPath": "$.task_item",
+      "Next": "CheckAutoPublishPermission"
+    },
+    "CheckAutoPublishPermission": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "And": [
+            {
+              "Variable": "$.task_item.Item.permission.S",
+              "IsPresent": true
+            },
+            {
+              "Or": [
+                {
+                  "Variable": "$.task_item.Item.permission.S",
+                  "StringEquals": "auto_edit"
+                },
+                {
+                  "Variable": "$.task_item.Item.permission.S",
+                  "StringEquals": "bypass"
+                }
+              ]
+            }
+          ],
+          "Next": "Publish"
+        }
+      ],
+      "Default": "ClearReasonForApproval"
+    },
+    "ClearReasonForApproval": {
+      "Type": "Pass",
+      "Result": "",
+      "ResultPath": "$.reason",
+      "Next": "AwaitApproval"
+    },
+    "AwaitApproval": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:updateItem.waitForTaskToken",
+      "TimeoutSecondsPath": "$.prepare.retention_seconds",
+      "Parameters": {
+        "TableName": "${table_name}",
+        "Key": {
+          "pk": {
+            "S.$": "States.Format('task#{}', $.task_id)"
+          }
+        },
+        "UpdateExpression": "SET #status = :status, wait_token = :token, wait_kind = :kind, #reason = :reason",
+        "ExpressionAttributeNames": {
+          "#status": "status",
+          "#reason": "reason"
+        },
+        "ExpressionAttributeValues": {
+          ":status": {
+            "S": "awaiting_approval"
+          },
+          ":token": {
+            "S.$": "$$.Task.Token"
+          },
+          ":kind": {
+            "S": "approval"
+          },
+          ":reason": {
+            "S.$": "$.reason"
+          }
+        }
+      },
+      "ResultPath": "$.approval",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.Timeout"],
+          "ResultPath": "$.error",
+          "Next": "Expire"
+        }
+      ],
+      "Next": "AfterApproval"
+    },
+    "AfterApproval": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.approval.action",
+          "StringEquals": "approve",
+          "Next": "Publish"
+        },
+        {
+          "Variable": "$.approval.action",
+          "StringEquals": "discard",
+          "Next": "MarkDiscarded"
+        },
+        {
+          "Variable": "$.approval.action",
+          "StringEquals": "revise",
+          "Next": "PrepareRevise"
+        }
+      ],
+      "Default": "MarkDiscarded"
+    },
+    "PrepareRevise": {
+      "Type": "Pass",
+      "Parameters": {
+        "task_id.$": "$.task_id",
+        "revise.$": "$.approval.revise",
+        "autofix": false,
+        "reason": ""
+      },
+      "Next": "Prepare"
+    },
+    "Publish": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${repo_function_arn}",
+        "Payload": {
+          "action": "publish",
+          "task_id.$": "$.task_id",
+          "autofix.$": "$.autofix"
+        }
+      },
+      "ResultSelector": {
+        "outcome.$": "$.Payload.outcome",
+        "reason.$": "$.Payload.reason"
+      },
+      "ResultPath": "$.publish",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "RevertPublishError"
+        }
+      ],
+      "Next": "CheckPublish"
+    },
+    "RevertPublishError": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "${table_name}",
+        "Key": {
+          "pk": {
+            "S.$": "States.Format('task#{}', $.task_id)"
+          }
+        },
+        "UpdateExpression": "SET approved_by = :empty, approved_at = :zero",
+        "ExpressionAttributeValues": {
+          ":empty": {
+            "S": ""
+          },
+          ":zero": {
+            "N": "0"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Next": "SetPublishErrorReason"
+    },
+    "SetPublishErrorReason": {
+      "Type": "Pass",
+      "InputPath": "$.error.Error",
+      "ResultPath": "$.reason",
+      "Next": "AwaitApproval"
+    },
+    "CheckPublish": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.publish.outcome",
+          "StringEquals": "rejected",
+          "Next": "MarkFailedFromPublish"
+        }
+      ],
+      "Default": "WaitForCI"
+    },
+    "WaitForCI": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:updateItem.waitForTaskToken",
+      "TimeoutSeconds": 86400,
+      "Parameters": {
+        "TableName": "${table_name}",
+        "Key": {
+          "pk": {
+            "S.$": "States.Format('task#{}', $.task_id)"
+          }
+        },
+        "UpdateExpression": "SET wait_token = :token, wait_kind = :kind",
+        "ExpressionAttributeValues": {
+          ":token": {
+            "S.$": "$$.Task.Token"
+          },
+          ":kind": {
+            "S": "ci"
+          }
+        }
+      },
+      "ResultPath": "$.ci",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.Timeout"],
+          "ResultPath": "$.error",
+          "Next": "MarkCompleted"
+        }
+      ],
+      "Next": "AfterCI"
+    },
+    "AfterCI": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.ci.action",
+          "StringEquals": "autofix",
+          "Next": "GetPermissionForAutofix"
+        }
+      ],
+      "Default": "MarkCompleted"
+    },
+    "GetPermissionForAutofix": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:getItem",
+      "Parameters": {
+        "TableName": "${table_name}",
+        "Key": {
+          "pk": {
+            "S.$": "States.Format('task#{}', $.task_id)"
+          }
+        },
+        "ConsistentRead": true
+      },
+      "ResultPath": "$.task_item",
+      "Next": "CheckAutofixStartPermission"
+    },
+    "CheckAutofixStartPermission": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "And": [
+            {
+              "Variable": "$.task_item.Item.permission.S",
+              "IsPresent": true
+            },
+            {
+              "Variable": "$.task_item.Item.permission.S",
+              "StringEquals": "plan"
+            }
+          ],
+          "Next": "WaitForCI"
+        }
+      ],
+      "Default": "PrepareAutofix"
+    },
+    "PrepareAutofix": {
+      "Type": "Pass",
+      "Parameters": {
+        "task_id.$": "$.task_id",
+        "revise": true,
+        "autofix": true,
+        "reason": ""
+      },
+      "Next": "Prepare"
+    },
+    "MarkCompleted": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "${table_name}",
+        "Key": {
+          "pk": {
+            "S.$": "States.Format('task#{}', $.task_id)"
+          }
+        },
+        "UpdateExpression": "SET #status = :status REMOVE wait_token, wait_kind",
+        "ExpressionAttributeNames": {
+          "#status": "status"
+        },
+        "ExpressionAttributeValues": {
+          ":status": {
+            "S": "completed"
+          }
+        }
+      },
+      "End": true
+    },
+    "MarkDiscarded": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "${table_name}",
+        "Key": {
+          "pk": {
+            "S.$": "States.Format('task#{}', $.task_id)"
+          }
+        },
+        "UpdateExpression": "SET #status = :status, #reason = :reason REMOVE wait_token, wait_kind",
+        "ExpressionAttributeNames": {
+          "#status": "status",
+          "#reason": "reason"
+        },
+        "ExpressionAttributeValues": {
+          ":status": {
+            "S": "discarded"
+          },
+          ":reason": {
+            "S": ""
+          }
+        }
+      },
+      "End": true
+    },
+    "Expire": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "${table_name}",
+        "Key": {
+          "pk": {
+            "S.$": "States.Format('task#{}', $.task_id)"
+          }
+        },
+        "UpdateExpression": "SET #status = :status, #reason = :reason REMOVE wait_token, wait_kind",
+        "ExpressionAttributeNames": {
+          "#status": "status",
+          "#reason": "reason"
+        },
+        "ExpressionAttributeValues": {
+          ":status": {
+            "S": "expired"
+          },
+          ":reason": {
+            "S": "承認の保持期限を過ぎました"
+          }
+        }
+      },
+      "End": true
+    },
+    "MarkFailedFromAgent": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "${table_name}",
+        "Key": {
+          "pk": {
+            "S.$": "States.Format('task#{}', $.task_id)"
+          }
+        },
+        "UpdateExpression": "SET #status = :status, #reason = :reason REMOVE wait_token, wait_kind",
+        "ExpressionAttributeNames": {
+          "#status": "status",
+          "#reason": "reason"
+        },
+        "ExpressionAttributeValues": {
+          ":status": {
+            "S": "failed"
+          },
+          ":reason": {
+            "S.$": "$.agent.reason"
+          }
+        }
+      },
+      "End": true
+    },
+    "MarkFailedFromPublish": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "${table_name}",
+        "Key": {
+          "pk": {
+            "S.$": "States.Format('task#{}', $.task_id)"
+          }
+        },
+        "UpdateExpression": "SET #status = :status, #reason = :reason REMOVE wait_token, wait_kind",
+        "ExpressionAttributeNames": {
+          "#status": "status",
+          "#reason": "reason"
+        },
+        "ExpressionAttributeValues": {
+          ":status": {
+            "S": "failed"
+          },
+          ":reason": {
+            "S.$": "$.publish.reason"
+          }
+        }
+      },
+      "End": true
+    },
+    "MarkFailedTimeout": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "${table_name}",
+        "Key": {
+          "pk": {
+            "S.$": "States.Format('task#{}', $.task_id)"
+          }
+        },
+        "UpdateExpression": "SET #status = :status, #reason = :reason REMOVE wait_token, wait_kind",
+        "ExpressionAttributeNames": {
+          "#status": "status",
+          "#reason": "reason"
+        },
+        "ExpressionAttributeValues": {
+          ":status": {
+            "S": "failed"
+          },
+          ":reason": {
+            "S": "the worker timed out"
+          }
+        }
+      },
+      "End": true
+    },
+    "MarkFailedFromError": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "${table_name}",
+        "Key": {
+          "pk": {
+            "S.$": "States.Format('task#{}', $.task_id)"
+          }
+        },
+        "UpdateExpression": "SET #status = :status, #reason = :reason REMOVE wait_token, wait_kind",
+        "ExpressionAttributeNames": {
+          "#status": "status",
+          "#reason": "reason"
+        },
+        "ExpressionAttributeValues": {
+          ":status": {
+            "S": "failed"
+          },
+          ":reason": {
+            "S.$": "$.error.Error"
+          }
+        }
+      },
+      "End": true
+    }
+  }
+}

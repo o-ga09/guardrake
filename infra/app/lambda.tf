@@ -32,8 +32,13 @@ resource "aws_iam_role_policy" "ingest" {
       },
       {
         Effect   = "Allow"
-        Action   = "sqs:SendMessage"
-        Resource = local.data.repo_queue.arn
+        Action   = "states:StartExecution"
+        Resource = aws_sfn_state_machine.task.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["states:SendTaskSuccess", "states:SendTaskFailure"]
+        Resource = "*"
       },
       {
         Effect = "Allow"
@@ -91,6 +96,11 @@ resource "aws_iam_role_policy" "worker" {
         Action   = "s3:PutObject"
         Resource = "${local.data.bucket.arn}/artifacts/*"
       },
+      {
+        Effect   = "Allow"
+        Action   = ["states:SendTaskSuccess", "states:SendTaskFailure"]
+        Resource = "*"
+      },
     ]
   })
 }
@@ -107,7 +117,7 @@ resource "aws_lambda_function" "ingest" {
     variables = {
       GUARDRAKE_ROLE          = "ingest"
       TABLE_NAME              = local.data.table.name
-      QUEUE_URL               = local.data.repo_queue.url
+      STATE_MACHINE_ARN       = aws_sfn_state_machine.task.arn
       ALLOWED_REPOS           = join(",", var.allowed_repos)
       GITHUB_SECRET_PARAMETER = "/guardrake/${var.env}/github-webhook-secret"
       SLACK_SECRET_PARAMETER  = "/guardrake/${var.env}/slack-signing-secret"
@@ -204,8 +214,13 @@ resource "aws_iam_role_policy" "api" {
       },
       {
         Effect   = "Allow"
-        Action   = "sqs:SendMessage"
-        Resource = local.data.repo_queue.arn
+        Action   = "states:StartExecution"
+        Resource = aws_sfn_state_machine.task.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["states:SendTaskSuccess", "states:SendTaskFailure"]
+        Resource = "*"
       },
       {
         Effect   = "Allow"
@@ -252,16 +267,6 @@ resource "aws_iam_role_policy" "repo" {
       },
       {
         Effect   = "Allow"
-        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"]
-        Resource = local.data.repo_queue.arn
-      },
-      {
-        Effect   = "Allow"
-        Action   = "sqs:SendMessage"
-        Resource = local.data.queue.arn
-      },
-      {
-        Effect   = "Allow"
         Action   = "ssm:GetParameter"
         Resource = "${local.parameters}/github-app-private-key"
       },
@@ -279,15 +284,15 @@ resource "aws_lambda_function" "api" {
   timeout       = 29
   environment {
     variables = {
-      GUARDRAKE_ROLE = "api"
-      TABLE_NAME     = local.data.table.name
-      BUCKET_NAME    = local.data.bucket.name
-      REPO_QUEUE_URL = local.data.repo_queue.url
-      ALLOWED_REPOS  = join(",", var.allowed_repos)
-      MODEL_ID       = var.model_id
-      MODEL_LOCATION = var.model_location
-      GUEST_IMAGE    = var.guest_image
-      GITHUB_APP_ID  = var.github_app_id
+      GUARDRAKE_ROLE    = "api"
+      TABLE_NAME        = local.data.table.name
+      BUCKET_NAME       = local.data.bucket.name
+      STATE_MACHINE_ARN = aws_sfn_state_machine.task.arn
+      ALLOWED_REPOS     = join(",", var.allowed_repos)
+      MODEL_ID          = var.model_id
+      MODEL_LOCATION    = var.model_location
+      GUEST_IMAGE       = var.guest_image
+      GITHUB_APP_ID     = var.github_app_id
 
       LOGIN_FUNCTION         = aws_lambda_function.login.function_name
       CLAUDE_TOKEN_PARAMETER = local.claude_token_parameter
@@ -312,20 +317,12 @@ resource "aws_lambda_function" "repo" {
       GUARDRAKE_ROLE           = "repo"
       TABLE_NAME               = local.data.table.name
       BUCKET_NAME              = local.data.bucket.name
-      TASK_QUEUE_URL           = local.data.queue.url
       ALLOWED_REPOS            = join(",", var.allowed_repos)
       GITHUB_APP_ID            = var.github_app_id
       GITHUB_APP_KEY_PARAMETER = "/guardrake/${var.env}/github-app-private-key"
     }
   }
   depends_on = [aws_iam_role_policy.repo, aws_cloudwatch_log_group.function]
-}
-
-resource "aws_lambda_event_source_mapping" "repo" {
-  event_source_arn        = local.data.repo_queue.arn
-  function_name           = aws_lambda_function.repo.arn
-  batch_size              = 1
-  function_response_types = ["ReportBatchItemFailures"]
 }
 
 resource "aws_iam_role_policy" "login" {

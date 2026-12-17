@@ -71,23 +71,27 @@ func newRemote(t *testing.T) string {
 	return remote
 }
 
-func newRepoWorker(t *testing.T) (*repoWorker, *fakeStore, *fakeQueue, fakeBlobs, *fakeHost) {
+func newRepoWorker(t *testing.T) (*repoWorker, *fakeStore, fakeBlobs, *fakeHost) {
 	t.Helper()
-	store, queue, blobs := newFakeStore(), &fakeQueue{}, fakeBlobs{}
+	store, blobs := newFakeStore(), fakeBlobs{}
 	host := &fakeHost{remote: newRemote(t)}
-	return &repoWorker{store: store, blobs: blobs, tasks: queue, repos: []string{"o-ga09/sample"}, host: host},
-		store, queue, blobs, host
+	return &repoWorker{store: store, blobs: blobs, repos: []string{"o-ga09/sample"}, host: host},
+		store, blobs, host
 }
 
-func TestPrepareArchivesTheBranchAndQueuesTheTask(t *testing.T) {
-	w, store, queue, blobs, host := newRepoWorker(t)
-	store.add(taskRecord{PK: "task#task_1", Status: statusQueued, Repo: "o-ga09/sample", Branch: "main"})
-	if err := w.prepare(context.Background(), Request{TaskID: "task_1"}); err != nil {
+func TestPrepareArchivesTheBranchAndReturnsRequest(t *testing.T) {
+	w, store, blobs, host := newRepoWorker(t)
+	store.add(taskRecord{
+		PK: "task#task_1", Status: statusQueued, Repo: "o-ga09/sample", Branch: "main",
+		UserPrompt: "fix", Messages: []taskMessage{{Text: "also this", At: 1}},
+	})
+	out, err := w.handle(context.Background(), repoInput{Action: actionPrepare, TaskID: "task_1", Revise: true})
+	if err != nil {
 		t.Fatal(err)
 	}
 	want := strings.TrimSpace(gitIn(t, host.remote, "rev-parse", "main"))
-	if store.records["task_1"].BaseSHA != want || len(queue.bodies) != 1 {
-		t.Fatalf("record %+v, %d messages, reason %q", store.records["task_1"], len(queue.bodies), store.reason["task_1"])
+	if store.records["task_1"].BaseSHA != want || out.Request == nil || !out.Request.Revise || out.Request.UserPrompt != "fix\n\nalso this" || out.RetentionSeconds != 24*3600 {
+		t.Fatalf("record %+v, out %+v", store.records["task_1"], out)
 	}
 	data, err := blobs.Get(context.Background(), "workspaces/task_1.tar.gz")
 	if err != nil {
@@ -115,14 +119,15 @@ func TestPrepareArchivesTheBranchAndQueuesTheTask(t *testing.T) {
 	}
 }
 
-func TestPrepareFailsTheTask(t *testing.T) {
-	w, store, queue, _, host := newRepoWorker(t)
+func TestPrepareReturnsErrorForStateMachineCatch(t *testing.T) {
+	w, store, _, host := newRepoWorker(t)
 	host.err = errNoApp
 	store.add(taskRecord{PK: "task#task_1", Status: statusQueued, Repo: "o-ga09/sample", Branch: "main"})
-	if err := w.prepare(context.Background(), Request{TaskID: "task_1"}); err != nil {
-		t.Fatal(err)
+	if _, err := w.handle(context.Background(), repoInput{Action: actionPrepare, TaskID: "task_1"}); !errors.Is(err, errNoApp) {
+		t.Fatalf("err %v, want %v", err, errNoApp)
 	}
-	if store.status["task_1"] != statusFailed || len(queue.bodies) != 0 {
+	// State machine Catch updates status; prepare itself does not.
+	if store.status["task_1"] != statusQueued {
 		t.Errorf("status %q", store.status["task_1"])
 	}
 }
@@ -156,15 +161,16 @@ func approved(t *testing.T, store *fakeStore, blobs fakeBlobs, remote string, fi
 }
 
 func TestPublishPushesThePatchAndOpensAPullRequest(t *testing.T) {
-	w, store, _, blobs, host := newRepoWorker(t)
+	w, store, blobs, host := newRepoWorker(t)
 	approved(t, store, blobs, host.remote, map[string]string{"main.go": "package main\n\n// fixed\n"})
-	// Twice: a message may be delivered again after the push.
+	// Twice: a retry after the push must remain idempotent.
 	for range 2 {
-		if err := w.publish(context.Background(), "task_1"); err != nil {
+		out, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1"})
+		if err != nil {
 			t.Fatal(err)
 		}
-		if store.status["task_1"] != statusCompleted {
-			t.Fatalf("status %q: %s", store.status["task_1"], store.reason["task_1"])
+		if out.Outcome != "published" || store.status["task_1"] != statusCompleted || store.records["task_1"].HeadSHA == "" {
+			t.Fatalf("out %+v, status %q, record %+v", out, store.status["task_1"], store.records["task_1"])
 		}
 		store.status["task_1"] = statusApproved
 	}
@@ -179,19 +185,63 @@ func TestPublishPushesThePatchAndOpensAPullRequest(t *testing.T) {
 	}
 }
 
+func TestPublishAutoFixAddsCommitAndAuditsPermissionLevel(t *testing.T) {
+	w, store, blobs, host := newRepoWorker(t)
+	approved(t, store, blobs, host.remote, map[string]string{"main.go": "package main\n\n// first\n"})
+	if _, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1"}); err != nil {
+		t.Fatal(err)
+	}
+	firstSHA := store.records["task_1"].HeadSHA
+	host.found = &pullRequest{Number: 7, URL: "https://example.test/pr/7"}
+
+	// Create a second patch on top of agent/task-1.
+	clone := t.TempDir()
+	gitIn(t, clone, "clone", "--quiet", "--branch", "agent/task-1", host.remote, ".")
+	if err := os.WriteFile(filepath.Join(clone, "main.go"), []byte("package main\n\n// first\n// autofix\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, clone, "add", "--all")
+	patch := []byte(gitIn(t, clone, "diff", "--cached", "--binary", "--full-index", "--no-renames"))
+	blobs["artifacts/task_1/patch.diff"] = patch
+	store.add(taskRecord{
+		PK: "task#task_1", Status: statusRunning, Repo: "o-ga09/sample", Branch: "main", UserPrompt: "fix",
+		BaseSHA: store.records["task_1"].BaseSHA, HeadSHA: firstSHA, PatchSHA256: digest(patch),
+		Permission: permissionAutoEdit, UpdatedAt: testNow.Unix(),
+	})
+
+	out, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1", Autofix: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Outcome != "published" || out.HeadSHA == "" || out.HeadSHA == firstSHA {
+		t.Fatalf("out %+v, first %s", out, firstSHA)
+	}
+	// Parent of the new commit must be the previous PR head (no force-push).
+	if parent := strings.TrimSpace(gitIn(t, host.remote, "rev-parse", "agent/task-1^")); parent != firstSHA {
+		t.Errorf("parent %s, want %s", parent, firstSHA)
+	}
+	if last := store.audit[len(store.audit)-1]; last.Actor != permissionAutoEdit || last.Result != "done" {
+		t.Errorf("audit %+v", last)
+	}
+}
+
 func TestPublishRefuses(t *testing.T) {
 	for name, files := range map[string]map[string]string{
 		"a workflow": {".github/workflows/ci.yml": "on: push\n"},
 		"a secret":   {".env": "A=1\n"},
 		"a binary":   {"blob.bin": "\x00\x01"},
 	} {
-		w, store, _, blobs, host := newRepoWorker(t)
+		w, store, blobs, host := newRepoWorker(t)
 		approved(t, store, blobs, host.remote, files)
-		if err := w.publish(context.Background(), "task_1"); err != nil {
+		out, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1"})
+		if err != nil {
 			t.Fatal(err)
 		}
-		if store.status["task_1"] != statusFailed || len(host.opened) != 0 {
-			t.Errorf("%s: status %q: %s", name, store.status["task_1"], store.reason["task_1"])
+		if out.Outcome != "rejected" || out.Reason == "" || len(host.opened) != 0 {
+			t.Errorf("%s: out %+v", name, out)
+		}
+		if len(store.audit) != 1 || store.audit[0].Result != "blocked" {
+			t.Errorf("%s: audit %+v", name, store.audit)
 		}
 		if out := gitIn(t, host.remote, "branch", "--list", "agent/*"); out != "" {
 			t.Errorf("%s: pushed %s", name, out)
@@ -200,26 +250,27 @@ func TestPublishRefuses(t *testing.T) {
 }
 
 func TestPublishRefusesAPatchThatWasNotApproved(t *testing.T) {
-	w, store, _, blobs, host := newRepoWorker(t)
+	w, store, blobs, host := newRepoWorker(t)
 	approved(t, store, blobs, host.remote, map[string]string{"main.go": "package main\n// a\n"})
 	blobs["artifacts/task_1/patch.diff"] = append(blobs["artifacts/task_1/patch.diff"], '\n')
-	if err := w.publish(context.Background(), "task_1"); err != nil {
+	out, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if store.status["task_1"] != statusFailed || len(host.opened) != 0 {
-		t.Errorf("status %q", store.status["task_1"])
+	if out.Outcome != "rejected" || len(host.opened) != 0 {
+		t.Errorf("out %+v", out)
 	}
 }
 
-func TestPublishCanBeApprovedAgainAfterAFailure(t *testing.T) {
-	w, store, _, blobs, host := newRepoWorker(t)
+func TestPublishReturnsTransientErrorForStateMachineRetry(t *testing.T) {
+	w, store, blobs, host := newRepoWorker(t)
 	approved(t, store, blobs, host.remote, map[string]string{"main.go": "package main\n// a\n"})
 	host.err = errors.New("unavailable")
-	if err := w.publish(context.Background(), "task_1"); err != nil {
-		t.Fatal(err)
+	if _, err := w.handle(context.Background(), repoInput{Action: actionPublish, TaskID: "task_1"}); !errors.Is(err, host.err) {
+		t.Fatalf("err %v, want %v", err, host.err)
 	}
-	if store.status["task_1"] != statusAwaitingApproval || store.records["task_1"].ApprovedBy != "" {
-		t.Errorf("status %q", store.status["task_1"])
+	if len(store.audit) != 1 || store.audit[0].Result != "failed" {
+		t.Errorf("audit %+v", store.audit)
 	}
 }
 

@@ -21,7 +21,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/aws/aws-sdk-go-v2/service/sqs"
+	"github.com/aws/aws-sdk-go-v2/service/sfn"
+	sfntypes "github.com/aws/aws-sdk-go-v2/service/sfn/types"
 )
 
 // deliveryTTL is how long a delivery is remembered.
@@ -105,12 +106,9 @@ func (s *dynamoStore) Create(ctx context.Context, r Request) error {
 func (s *dynamoStore) Update(ctx context.Context, id string, from []string, set map[string]any) (bool, error) {
 	names := map[string]string{"#status": "status", "#updated": "updated_at"}
 	values := map[string]types.AttributeValue{":updated": num(time.Now().Unix())}
-	update := "SET #updated = :updated"
+	sets := []string{"#updated = :updated"}
+	var removes []string
 	for i, name := range slices.Sorted(maps.Keys(set)) {
-		value, err := attributevalue.Marshal(set[name])
-		if err != nil {
-			return false, err
-		}
 		n := strconv.Itoa(i)
 		// #status is the one name that two expressions share.
 		placeholder := "#a" + n
@@ -119,8 +117,20 @@ func (s *dynamoStore) Update(ctx context.Context, id string, from []string, set 
 		} else {
 			names[placeholder] = name
 		}
+		if set[name] == nil {
+			removes = append(removes, placeholder)
+			continue
+		}
+		value, err := attributevalue.Marshal(set[name])
+		if err != nil {
+			return false, err
+		}
 		values[":a"+n] = value
-		update += ", " + placeholder + " = :a" + n
+		sets = append(sets, placeholder+" = :a"+n)
+	}
+	update := "SET " + strings.Join(sets, ", ")
+	if len(removes) > 0 {
+		update += " REMOVE " + strings.Join(removes, ", ")
 	}
 	var states []string
 	for i, state := range from {
@@ -233,14 +243,61 @@ func (s *dynamoStore) Transition(ctx context.Context, id, from, to, reason strin
 	return conditional(err)
 }
 
-type sqsQueue struct {
-	client *sqs.Client
-	url    string
+// sfnFlow runs tasks on an AWS Step Functions Standard state machine.
+type sfnFlow struct {
+	client *sfn.Client
+	arn    string
 }
 
-func (q *sqsQueue) Send(ctx context.Context, body string) error {
-	_, err := q.client.SendMessage(ctx, &sqs.SendMessageInput{QueueUrl: &q.url, MessageBody: &body})
+func (f *sfnFlow) Start(ctx context.Context, name string, input any) error {
+	data, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	_, err = f.client.StartExecution(ctx, &sfn.StartExecutionInput{
+		StateMachineArn: &f.arn,
+		Name:            &name,
+		Input:           aws.String(string(data)),
+	})
+	var exists *sfntypes.ExecutionAlreadyExists
+	if errors.As(err, &exists) {
+		return nil
+	}
 	return err
+}
+
+func staleToken(err error) error {
+	var timedOut *sfntypes.TaskTimedOut
+	var invalid *sfntypes.InvalidToken
+	var missing *sfntypes.TaskDoesNotExist
+	if errors.As(err, &timedOut) || errors.As(err, &invalid) || errors.As(err, &missing) {
+		return fmt.Errorf("%w: %w", errStaleToken, err)
+	}
+	return err
+}
+
+func (f *sfnFlow) Resume(ctx context.Context, token string, output any) error {
+	data, err := json.Marshal(output)
+	if err != nil {
+		return err
+	}
+	_, err = f.client.SendTaskSuccess(ctx, &sfn.SendTaskSuccessInput{
+		TaskToken: &token,
+		Output:    aws.String(string(data)),
+	})
+	return staleToken(err)
+}
+
+func (f *sfnFlow) Fail(ctx context.Context, token, cause string) error {
+	if len(cause) > 32_768 {
+		cause = cause[:32_768]
+	}
+	_, err := f.client.SendTaskFailure(ctx, &sfn.SendTaskFailureInput{
+		TaskToken: &token,
+		Error:     aws.String("TaskFailed"),
+		Cause:     aws.String(cause),
+	})
+	return staleToken(err)
 }
 
 type s3Blobs struct {

@@ -18,6 +18,7 @@ export const createTaskSchema = z.object({
   origin: z.string().trim().max(300, "起点は 300 文字以内で入力してください"),
   run_tests: z.boolean(),
   slack_notify: z.boolean(),
+  permission: permissionSchema.optional(),
 });
 export type CreateTaskRequest = z.infer<typeof createTaskSchema>;
 

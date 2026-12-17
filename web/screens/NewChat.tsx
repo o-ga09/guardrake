@@ -28,6 +28,7 @@ export function NewChat() {
         run_tests: true,
         slack_notify: !!session.data?.slackChannel,
         timeout_minutes: sandbox.data?.settings.timeoutMinutes,
+        permission: values.permission,
       },
       { onSuccess: (id) => router.push(taskHref(id)) },
     );

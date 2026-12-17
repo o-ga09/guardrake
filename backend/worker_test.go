@@ -38,33 +38,31 @@ func file(name string) *tar.Header {
 	return &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: 1}
 }
 
-func message(t *testing.T, r Request, receives string) events.SQSEvent {
+func message(t *testing.T, r Request, token string) events.SQSEvent {
 	t.Helper()
-	body, err := json.Marshal(r)
+	body, err := json.Marshal(workerMessage{Request: r, TaskToken: token})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return events.SQSEvent{Records: []events.SQSMessage{{
-		MessageId: "m1", Body: string(body),
-		Attributes: map[string]string{"ApproximateReceiveCount": receives},
-	}}}
+	return events.SQSEvent{Records: []events.SQSMessage{{MessageId: "m1", Body: string(body)}}}
 }
 
-func newWorker(t *testing.T, result taskResult, err error) (*worker, *fakeStore, fakeBlobs) {
+func newWorker(t *testing.T, result taskResult, err error) (*worker, *fakeStore, fakeBlobs, *fakeFlow) {
 	t.Helper()
-	store := newFakeStore()
+	store, fl := newFakeStore(), &fakeFlow{}
 	store.status["task_1"] = statusQueued
 	blobs := fakeBlobs{"workspaces/task_1.tar.gz": archive(t, file("go.mod"))}
 	return &worker{
 		store: store,
 		blobs: blobs,
+		flow:  fl,
 		run: func(_ context.Context, workspace, _ string, _ []byte, _ time.Duration) (taskResult, error) {
 			if _, statErr := os.Stat(filepath.Join(workspace, "go.mod")); statErr != nil {
 				t.Errorf("workspace: %v", statErr)
 			}
 			return result, err
 		},
-	}, store, blobs
+	}, store, blobs, fl
 }
 
 func work(t *testing.T, w *worker, e events.SQSEvent) {
@@ -75,20 +73,36 @@ func work(t *testing.T, w *worker, e events.SQSEvent) {
 	}
 }
 
+func workerOutcome(t *testing.T, fl *fakeFlow) workerOutput {
+	t.Helper()
+	if len(fl.resumed) != 1 {
+		t.Fatalf("%d resumed", len(fl.resumed))
+	}
+	var out workerOutput
+	if err := json.Unmarshal([]byte(fl.resumed[0].Output), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 var request = Request{TaskID: "task_1", UserPrompt: "x"}
 
-func TestWorkerWaitsForApprovalAfterPassingTests(t *testing.T) {
-	w, store, blobs := newWorker(t, taskResult{patch: []byte("diff"), log: []byte("ok"), passed: true}, nil)
-	work(t, w, message(t, request, "1"))
-	if store.status["task_1"] != statusAwaitingApproval {
-		t.Errorf("status %q", store.status["task_1"])
+func TestWorkerResumesFlowAfterPassingTests(t *testing.T) {
+	w, store, blobs, fl := newWorker(t, taskResult{patch: []byte("diff"), log: []byte("ok"), passed: true}, nil)
+	work(t, w, message(t, request, "tok-1"))
+	out := workerOutcome(t, fl)
+	if fl.resumed[0].Token != "tok-1" || !out.Passed || !out.HasPatch || out.Reason != "" {
+		t.Errorf("resumed %+v, out %+v", fl.resumed[0], out)
+	}
+	if store.records["task_1"].PatchSHA256 != digest([]byte("diff")) {
+		t.Errorf("patch sha %q", store.records["task_1"].PatchSHA256)
 	}
 	if string(blobs["artifacts/task_1/patch.diff"]) != "diff" || string(blobs["artifacts/task_1/test.log"]) != "ok" {
 		t.Errorf("artifacts %q", blobs)
 	}
 }
 
-func TestWorkerFails(t *testing.T) {
+func TestWorkerReportsFailureToFlow(t *testing.T) {
 	for name, tc := range map[string]struct {
 		result taskResult
 		err    error
@@ -97,10 +111,11 @@ func TestWorkerFails(t *testing.T) {
 		"no change":     {result: taskResult{passed: true}},
 		"error":         {err: errors.New("boot")},
 	} {
-		w, store, blobs := newWorker(t, tc.result, tc.err)
-		work(t, w, message(t, request, "1"))
-		if store.status["task_1"] != statusFailed || store.reason["task_1"] == "" {
-			t.Errorf("%s: status %q, reason %q", name, store.status["task_1"], store.reason["task_1"])
+		w, _, blobs, fl := newWorker(t, tc.result, tc.err)
+		work(t, w, message(t, request, "tok-1"))
+		out := workerOutcome(t, fl)
+		if (out.Passed && out.HasPatch) || out.Reason == "" {
+			t.Errorf("%s: out %+v", name, out)
 		}
 		if _, ok := blobs["artifacts/task_1/test.log"]; !ok {
 			t.Errorf("%s: no log", name)
@@ -108,30 +123,43 @@ func TestWorkerFails(t *testing.T) {
 	}
 }
 
-func TestWorkerFailsWithoutAWorkspace(t *testing.T) {
-	w, store, blobs := newWorker(t, taskResult{}, nil)
+func TestWorkerReportsFailureWithoutAWorkspace(t *testing.T) {
+	w, _, blobs, fl := newWorker(t, taskResult{}, nil)
 	delete(blobs, "workspaces/task_1.tar.gz")
-	work(t, w, message(t, request, "1"))
-	if store.status["task_1"] != statusFailed {
-		t.Errorf("status %q", store.status["task_1"])
+	work(t, w, message(t, request, "tok-1"))
+	out := workerOutcome(t, fl)
+	if out.Passed || out.Reason == "" {
+		t.Errorf("out %+v", out)
 	}
 }
 
 func TestWorkerDoesNotRunATaskTwice(t *testing.T) {
-	w, store, blobs := newWorker(t, taskResult{}, nil)
+	w, store, blobs, fl := newWorker(t, taskResult{}, nil)
 	store.status["task_1"] = statusAwaitingApproval
-	work(t, w, message(t, request, "2"))
-	if store.status["task_1"] != statusAwaitingApproval || len(blobs) != 1 {
-		t.Errorf("status %q, %d objects", store.status["task_1"], len(blobs))
+	work(t, w, message(t, request, "tok-1"))
+	if store.status["task_1"] != statusAwaitingApproval || len(blobs) != 1 || len(fl.resumed) != 0 {
+		t.Errorf("status %q, %d objects, %d resumed", store.status["task_1"], len(blobs), len(fl.resumed))
 	}
 }
 
-func TestWorkerFailsATaskThatWasCutOff(t *testing.T) {
-	w, store, _ := newWorker(t, taskResult{}, nil)
-	store.status["task_1"] = statusRunning
-	work(t, w, message(t, request, "2"))
-	if store.status["task_1"] != statusFailed {
-		t.Errorf("status %q", store.status["task_1"])
+func TestWorkerIgnoresStaleTokenAfterTimeout(t *testing.T) {
+	w, _, _, fl := newWorker(t, taskResult{patch: []byte("diff"), log: []byte("ok"), passed: true}, nil)
+	fl.resumeErr = errStaleToken
+	work(t, w, message(t, request, "tok-old"))
+}
+
+func TestWorkerAllowsCompletedToRunningOnlyForAutofix(t *testing.T) {
+	w, store, _, fl := newWorker(t, taskResult{patch: []byte("diff"), log: []byte("ok"), passed: true}, nil)
+	store.status["task_1"] = statusCompleted
+	work(t, w, message(t, request, "tok-1"))
+	if len(fl.resumed) != 0 {
+		t.Fatalf("non-autofix ran on completed task")
+	}
+	autoReq := request
+	autoReq.Autofix = true
+	work(t, w, message(t, autoReq, "tok-2"))
+	if len(fl.resumed) != 1 {
+		t.Fatalf("autofix did not run on completed task")
 	}
 }
 
@@ -165,7 +193,7 @@ func TestExtractStaysInTheDirectory(t *testing.T) {
 }
 
 func TestWorkerStopsATaskBeforeTheFunctionDoes(t *testing.T) {
-	w, _, _ := newWorker(t, taskResult{}, nil)
+	w, _, _, _ := newWorker(t, taskResult{}, nil)
 	var got time.Time
 	w.run = func(ctx context.Context, _, _ string, _ []byte, _ time.Duration) (taskResult, error) {
 		got, _ = ctx.Deadline()
@@ -174,7 +202,7 @@ func TestWorkerStopsATaskBeforeTheFunctionDoes(t *testing.T) {
 	end := time.Now().Add(30 * time.Minute)
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	defer cancel()
-	if _, err := w.handle(ctx, message(t, request, "1")); err != nil {
+	if _, err := w.handle(ctx, message(t, request, "tok-1")); err != nil {
 		t.Fatal(err)
 	}
 	if !got.Equal(end.Add(-saveTime)) {

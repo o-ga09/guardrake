@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,16 +24,16 @@ func sign(secret, body string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func newIngest() (*ingest, *fakeStore, *fakeQueue) {
-	store, queue := newFakeStore(), &fakeQueue{}
+func newIngest() (*ingest, *fakeStore, *fakeFlow) {
+	store, fl := newFakeStore(), &fakeFlow{}
 	return &ingest{
 		store:    store,
-		queue:    queue,
+		flow:     fl,
 		settings: store,
 		repos:    []string{"o-ga09/sample"},
 		secret:   func(_ context.Context, name string) (string, error) { return name + "-secret", nil },
 		now:      func() time.Time { return testNow },
-	}, store, queue
+	}, store, fl
 }
 
 func httpRequest(path, body string, headers map[string]string) events.APIGatewayV2HTTPRequest {
@@ -65,19 +67,6 @@ func handle(t *testing.T, i *ingest, req events.APIGatewayV2HTTPRequest) events.
 	return res
 }
 
-func sent(t *testing.T, q *fakeQueue) []Request {
-	t.Helper()
-	var out []Request
-	for _, body := range q.bodies {
-		var r Request
-		if err := json.Unmarshal([]byte(body), &r); err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, r)
-	}
-	return out
-}
-
 const labeled = `{"action":"labeled","label":{"name":"guardrake"},
 "repository":{"full_name":"o-ga09/sample","default_branch":"main"},
 "issue":{"number":84,"title":"Fix offset","body":"page 0"}}`
@@ -92,32 +81,34 @@ func comment(association, body string) string {
 	return string(b)
 }
 
-func TestGitHubLabelQueuesATask(t *testing.T) {
-	i, store, queue := newIngest()
+func TestGitHubLabelStartsAFlow(t *testing.T) {
+	i, store, fl := newIngest()
 	if res := handle(t, i, githubRequest("issues", labeled)); res.StatusCode != 202 {
 		t.Fatalf("status %d: %s", res.StatusCode, res.Body)
 	}
-	got := sent(t, queue)
-	if len(got) != 1 {
-		t.Fatalf("%d messages", len(got))
+	if len(fl.started) != 1 {
+		t.Fatalf("%d executions", len(fl.started))
 	}
-	r := got[0]
-	if r.TaskID != "task_1" || r.SourceChannel != "github" || r.Status != "pending" || r.UserPrompt != "Fix offset\n\npage 0" {
-		t.Errorf("request %+v", r)
+	if fl.started[0].Input.TaskID != "task_1" || fl.started[0].Name != executionName("github:delivery-1") {
+		t.Errorf("started %+v", fl.started[0])
 	}
-	if m := r.SourceMetadata; m.Repo != "o-ga09/sample" || m.Branch != "main" || m.IssueNumber != 84 {
-		t.Errorf("metadata %+v", m)
+	r := store.records["task_1"]
+	if r.SourceChannel != "github" || r.UserPrompt != "Fix offset\n\npage 0" || r.Permission != permissionAsk {
+		t.Errorf("record %+v", r)
+	}
+	if r.Repo != "o-ga09/sample" || r.Branch != "main" || r.IssueNumber != 84 {
+		t.Errorf("metadata %+v", r)
 	}
 	if store.status["task_1"] != statusQueued {
 		t.Errorf("status %q", store.status["task_1"])
 	}
 }
 
-func TestGitHubCommentOfACollaboratorQueuesATask(t *testing.T) {
-	i, _, queue := newIngest()
+func TestGitHubCommentOfACollaboratorStartsAFlow(t *testing.T) {
+	i, store, fl := newIngest()
 	handle(t, i, githubRequest("issue_comment", comment("COLLABORATOR", "/guardrake add a test")))
-	if got := sent(t, queue); len(got) != 1 || got[0].UserPrompt != "add a test" {
-		t.Errorf("sent %+v", got)
+	if len(fl.started) != 1 || store.records["task_1"].UserPrompt != "add a test" {
+		t.Errorf("started %+v, record %+v", fl.started, store.records["task_1"])
 	}
 }
 
@@ -129,9 +120,9 @@ func TestGitHubEventsThatAreNotRequests(t *testing.T) {
 		"other repository": githubRequest("issues", `{"action":"labeled","label":{"name":"guardrake"},
 "repository":{"full_name":"someone/else","default_branch":"main"},"issue":{"number":1,"title":"x"}}`),
 	} {
-		i, _, queue := newIngest()
-		if res := handle(t, i, req); res.StatusCode != 200 || len(queue.bodies) != 0 {
-			t.Errorf("%s: status %d, %d messages", name, res.StatusCode, len(queue.bodies))
+		i, _, fl := newIngest()
+		if res := handle(t, i, req); res.StatusCode != 200 || len(fl.started) != 0 {
+			t.Errorf("%s: status %d, %d executions", name, res.StatusCode, len(fl.started))
 		}
 	}
 }
@@ -146,27 +137,26 @@ func TestBadSignaturesAreRefused(t *testing.T) {
 		"unsigned github": httpRequest("/webhooks/github", labeled, nil),
 		"unsigned slack":  httpRequest("/webhooks/slack", `{}`, nil),
 	} {
-		i, _, queue := newIngest()
-		if res := handle(t, i, req); res.StatusCode != 401 || len(queue.bodies) != 0 {
-			t.Errorf("%s: status %d, %d messages", name, res.StatusCode, len(queue.bodies))
+		i, _, fl := newIngest()
+		if res := handle(t, i, req); res.StatusCode != 401 || len(fl.started) != 0 {
+			t.Errorf("%s: status %d, %d executions", name, res.StatusCode, len(fl.started))
 		}
 	}
 }
 
-func TestSlackMentionQueuesATask(t *testing.T) {
-	i, _, queue := newIngest()
+func TestSlackMentionStartsAFlow(t *testing.T) {
+	i, store, fl := newIngest()
 	body := `{"type":"event_callback","event_id":"Ev1","event":{"type":"app_mention",
 "text":"<@U1> o-ga09/sample@develop fix the offset","ts":"1718293.001"}}`
 	if res := handle(t, i, slackRequest(body, testNow)); res.StatusCode != 202 {
 		t.Fatalf("status %d: %s", res.StatusCode, res.Body)
 	}
-	got := sent(t, queue)
-	if len(got) != 1 {
-		t.Fatalf("%d messages", len(got))
+	if len(fl.started) != 1 || fl.started[0].Input.TaskID != "task_1" {
+		t.Fatalf("started %+v", fl.started)
 	}
-	m := got[0].SourceMetadata
-	if got[0].UserPrompt != "fix the offset" || m.Branch != "develop" || m.SlackThreadTS != "1718293.001" {
-		t.Errorf("sent %+v", got[0])
+	r := store.records["task_1"]
+	if r.UserPrompt != "fix the offset" || r.Branch != "develop" || r.SlackThreadTS != "1718293.001" || r.Permission != permissionAsk {
+		t.Errorf("record %+v", r)
 	}
 }
 
@@ -178,24 +168,40 @@ func TestSlackURLVerification(t *testing.T) {
 	}
 }
 
-func TestADeliveryIsQueuedOnce(t *testing.T) {
-	i, _, queue := newIngest()
+func TestADeliveryIsStartedOnce(t *testing.T) {
+	i, _, fl := newIngest()
 	handle(t, i, githubRequest("issues", labeled))
 	handle(t, i, githubRequest("issues", labeled))
-	if len(queue.bodies) != 1 {
-		t.Errorf("%d messages", len(queue.bodies))
+	if len(fl.started) != 1 {
+		t.Errorf("%d executions", len(fl.started))
 	}
 }
 
 func TestADeliveryCanBeRepeatedAfterAFailure(t *testing.T) {
-	i, _, queue := newIngest()
-	queue.err = errors.New("unavailable")
+	i, _, fl := newIngest()
+	fl.startErr = errors.New("unavailable")
 	if _, err := i.handle(context.Background(), githubRequest("issues", labeled)); err == nil {
 		t.Fatal("no error")
 	}
-	queue.err = nil
+	fl.startErr = nil
 	handle(t, i, githubRequest("issues", labeled))
-	if len(queue.bodies) != 1 {
+	if len(fl.started) != 1 {
 		t.Error("the repeated delivery was dropped")
+	}
+}
+
+func TestExecutionNameIsDeterministicAndValid(t *testing.T) {
+	valid := regexp.MustCompile(`^[0-9A-Za-z_-]{1,80}$`)
+	for _, delivery := range []string{"", "github:delivery-1", "web:" + strings.Repeat("a/b:", 40)} {
+		name := executionName(delivery)
+		if !valid.MatchString(name) {
+			t.Errorf("%q -> %q invalid", delivery, name)
+		}
+		if name != executionName(delivery) {
+			t.Errorf("%q is not deterministic", delivery)
+		}
+	}
+	if executionName("github:a") == executionName("github:b") {
+		t.Error("different deliveries produced the same execution name")
 	}
 }

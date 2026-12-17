@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -34,10 +35,10 @@ const (
 // on a public repository, and a task costs money and reads the code.
 var githubTrusted = []string{"OWNER", "MEMBER", "COLLABORATOR"}
 
-// ingest verifies requests, gives them one form and queues them.
+// ingest verifies requests, gives them one form and starts their execution.
 type ingest struct {
 	store taskStore
-	queue queue
+	flow  flow
 	// settings tells which triggers are on. Without it, all are.
 	settings settingReader
 	// repos are the repositories a task may work on.
@@ -218,14 +219,15 @@ func (i *ingest) accept(ctx context.Context, delivery string, r Request) (_ http
 		return httpResponse{}, err
 	}
 	r.Status = "pending"
-	body, err := json.Marshal(r)
-	if err != nil {
-		return httpResponse{}, err
-	}
+	r.Permission = cmp.Or(r.Permission, permissionAsk)
 	if err = i.store.Create(ctx, r); err != nil {
 		return httpResponse{}, err
 	}
-	if err = i.queue.Send(ctx, string(body)); err != nil {
+	if err = i.flow.Start(ctx, executionName(delivery), flowInput{
+		TaskID:  r.TaskID,
+		Revise:  r.Revise,
+		Autofix: r.Autofix,
+	}); err != nil {
 		return httpResponse{}, err
 	}
 	return reply(http.StatusAccepted, r.TaskID), nil

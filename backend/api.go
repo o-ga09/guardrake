@@ -23,9 +23,6 @@ const (
 	patchLimit = 1 << 20
 	logLines   = 1000
 	perPage    = 8
-	// publishStale is after how long an approval whose pull request never came
-	// may be given again.
-	publishStale = 15 * time.Minute
 
 	roleAdmin    = "admin"
 	roleApprover = "approver"
@@ -143,7 +140,7 @@ func (a *api) route(ctx context.Context, c caller, req httpEvent, body []byte) (
 		if !approves {
 			return httpResponse{}, forbidden
 		}
-		return done, a.act(ctx, c, parts[1], parts[2], body)
+		return done, a.act(ctx, c, req.RequestContext.RequestID, parts[1], parts[2], body)
 	case method == http.MethodPost && len(parts) == 2 && parts[0] == "claude":
 		// The login is of the one account the whole service works with.
 		if c.role != roleAdmin {
@@ -225,6 +222,8 @@ func (a *api) summary(t taskRecord) taskSummary {
 		s.Note = "失敗しました"
 	case statusDiscarded:
 		s.Note = "破棄しました"
+	case statusExpired:
+		s.Note = "承認の期限が切れました"
 	}
 	if t.DurationSeconds > 0 {
 		s.DurationSeconds = &t.DurationSeconds
@@ -503,6 +502,8 @@ func (a *api) detail(ctx context.Context, id string) (httpResponse, error) {
 		shown = digest(patch)
 	case t.Status == statusAwaitingApproval:
 		notice = "保持期間を過ぎたため、差分は削除されました。"
+	case t.Status == statusExpired:
+		notice = "保持期間を過ぎたため、承認の期限が切れました。再試行してください。"
 	}
 	if t.Status == statusAwaitingApproval && t.Reason != "" {
 		notice = "PR を作成できませんでした。" + t.Reason
@@ -572,6 +573,7 @@ func (a *api) create(ctx context.Context, c caller, requestID string, body []byt
 		RunTests       bool   `json:"run_tests"`
 		SlackNotify    bool   `json:"slack_notify"`
 		TimeoutMinutes int    `json:"timeout_minutes"`
+		Permission     string `json:"permission"`
 	}
 	bad := func(message string) (httpResponse, error) {
 		return httpResponse{}, failure(http.StatusBadRequest, message)
@@ -581,6 +583,9 @@ func (a *api) create(ctx context.Context, c caller, requestID string, body []byt
 	}
 	if len(in.Prompt) > 40_000 || len(in.Title) > 400 || len(in.Origin) > 1200 {
 		return bad("入力が長すぎます")
+	}
+	if in.Permission != "" && !validPermission(in.Permission) {
+		return bad("権限レベルが正しくありません")
 	}
 	in.Branch = cmp.Or(in.Branch, "main")
 	if !slices.Contains(a.ingest.repos, in.Repo) || !validBranch(in.Branch) {
@@ -604,7 +609,8 @@ func (a *api) create(ctx context.Context, c caller, requestID string, body []byt
 		SourceChannel:  "web",
 		SourceMetadata: SourceMetadata{Repo: in.Repo, Branch: in.Branch},
 		UserPrompt:     in.Prompt, TimeoutMinutes: in.TimeoutMinutes,
-		Title: in.Title, Origin: in.Origin, AddTests: in.RunTests, SlackNotify: in.SlackNotify, Requester: c.name,
+		Title: in.Title, Origin: in.Origin, AddTests: in.RunTests, SlackNotify: in.SlackNotify,
+		Requester: c.name, Permission: cmp.Or(in.Permission, permissionAsk),
 	})
 	if err != nil || res.StatusCode != http.StatusAccepted {
 		return res, err
@@ -627,65 +633,130 @@ func (a *api) update(ctx context.Context, id string, from []string, set map[stri
 	return err
 }
 
-func (a *api) act(ctx context.Context, c caller, id, action string, body []byte) error {
+func (a *api) act(ctx context.Context, c caller, requestID, id, action string, body []byte) error {
 	t, err := a.find(ctx, id)
 	if err != nil {
 		return err
 	}
 	target := "#" + t.number()
-	again := []string{statusAwaitingApproval, statusFailed}
+	again := []string{statusAwaitingApproval, statusFailed, statusExpired}
 	switch action {
 	case "approve":
 		return a.approve(ctx, c, t, body)
 	case "discard":
-		if err := a.update(ctx, id, again, map[string]any{"status": statusDiscarded, "reason": ""}); err != nil {
-			return err
-		}
-		return a.audit(ctx, c, "タスクを破棄", target)
+		return a.discard(ctx, c, t, target)
 	case "retry":
 		if !slices.Contains(again, t.Status) {
 			return errState
 		}
-		return a.restart(ctx, c, t, "再試行を依頼")
+		return a.revise(ctx, c, requestID, t, map[string]any{}, "再試行を依頼")
 	case "messages":
 		var in struct {
-			Text string `json:"text"`
+			Text       string `json:"text"`
+			Permission string `json:"permission"`
 		}
 		if err := json.Unmarshal(body, &in); err != nil || strings.TrimSpace(in.Text) == "" || len(in.Text) > 40_000 {
 			return failure(http.StatusBadRequest, "メッセージを入力してください")
+		}
+		if in.Permission != "" && !validPermission(in.Permission) {
+			return failure(http.StatusBadRequest, "権限レベルが正しくありません")
 		}
 		if !slices.Contains(again, t.Status) {
 			return errState
 		}
 		t.Messages = append(t.Messages, taskMessage{Text: strings.TrimSpace(in.Text), At: a.ingest.now().Unix()})
-		return a.restart(ctx, c, t, "修正を依頼")
+		set := map[string]any{"messages": t.Messages}
+		if in.Permission != "" {
+			set["permission"] = in.Permission
+		}
+		return a.revise(ctx, c, requestID, t, set, "修正を依頼")
 	}
 	return failure(http.StatusNotFound, "見つかりません")
 }
 
-// restart has the task run again, on the patch it has.
-func (a *api) restart(ctx context.Context, c caller, t taskRecord, action string) error {
-	err := a.update(ctx, t.id(), []string{t.Status}, map[string]any{
-		"status": statusQueued, "reason": "", "messages": t.Messages,
-	})
-	if err != nil {
+func (a *api) discard(ctx context.Context, c caller, t taskRecord, target string) error {
+	switch t.Status {
+	case statusAwaitingApproval:
+		if t.WaitKind != waitKindApproval || t.WaitToken == "" {
+			return errState
+		}
+		if err := a.update(ctx, t.id(), []string{statusAwaitingApproval}, map[string]any{
+			"status": statusDiscarded, "reason": "", "wait_token": nil, "wait_kind": nil,
+		}); err != nil {
+			return err
+		}
+		if err := a.ingest.flow.Resume(ctx, t.WaitToken, map[string]string{"action": "discard"}); err != nil {
+			_, undo := a.store.Update(ctx, t.id(), []string{statusDiscarded}, map[string]any{
+				"status": statusAwaitingApproval, "reason": t.Reason, "wait_token": t.WaitToken, "wait_kind": t.WaitKind,
+			})
+			if errors.Is(err, errStaleToken) {
+				if undo != nil {
+					return undo
+				}
+				return errState
+			}
+			return errors.Join(err, undo)
+		}
+		return a.audit(ctx, c, "タスクを破棄", target)
+	case statusFailed, statusExpired:
+		if err := a.update(ctx, t.id(), []string{t.Status}, map[string]any{
+			"status": statusDiscarded, "reason": "", "wait_token": nil, "wait_kind": nil,
+		}); err != nil {
+			return err
+		}
+		return a.audit(ctx, c, "タスクを破棄", target)
+	default:
+		return errState
+	}
+}
+
+// revise resumes an awaiting execution on the revise path, or starts a new
+// execution when the task has already ended in failed or expired.
+func (a *api) revise(ctx context.Context, c caller, requestID string, t taskRecord, set map[string]any, action string) error {
+	origMessages := t.Messages
+	if _, hasMessages := set["messages"]; hasMessages && len(origMessages) > 0 {
+		origMessages = origMessages[:len(origMessages)-1]
+	}
+	set["status"] = statusQueued
+	set["reason"] = ""
+	set["wait_token"] = nil
+	set["wait_kind"] = nil
+	revise := t.PatchSHA256 != ""
+	rollback := map[string]any{
+		"status": t.Status, "reason": t.Reason, "messages": origMessages, "permission": t.permission(),
+	}
+	if t.Status == statusAwaitingApproval {
+		if t.WaitKind != waitKindApproval || t.WaitToken == "" {
+			return errState
+		}
+		if err := a.update(ctx, t.id(), []string{statusAwaitingApproval}, set); err != nil {
+			return err
+		}
+		if err := a.ingest.flow.Resume(ctx, t.WaitToken, map[string]any{"action": "revise", "revise": revise}); err != nil {
+			rollback["wait_token"] = t.WaitToken
+			rollback["wait_kind"] = t.WaitKind
+			_, undo := a.store.Update(ctx, t.id(), []string{statusQueued}, rollback)
+			if errors.Is(err, errStaleToken) {
+				if undo != nil {
+					return undo
+				}
+				return errState
+			}
+			return errors.Join(err, undo)
+		}
+		return a.audit(ctx, c, action, "#"+t.number())
+	}
+	if err := a.update(ctx, t.id(), []string{t.Status}, set); err != nil {
 		return err
 	}
-	request := t.request()
-	request.Revise = t.PatchSHA256 != ""
-	if err := a.send(ctx, request); err != nil {
-		_, undo := a.store.Transition(ctx, t.id(), statusQueued, t.Status, t.Reason)
+	if err := a.ingest.flow.Start(ctx, executionName("web:"+t.id()+":"+requestID), flowInput{
+		TaskID: t.id(),
+		Revise: revise,
+	}); err != nil {
+		_, undo := a.store.Update(ctx, t.id(), []string{statusQueued}, rollback)
 		return errors.Join(err, undo)
 	}
 	return a.audit(ctx, c, action, "#"+t.number())
-}
-
-func (a *api) send(ctx context.Context, r Request) error {
-	body, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	return a.ingest.queue.Send(ctx, string(body))
 }
 
 // approve takes the approval of the patch the user was shown, named by its
@@ -697,17 +768,16 @@ func (a *api) approve(ctx context.Context, c caller, t taskRecord, body []byte) 
 	if err := json.Unmarshal(body, &in); err != nil || in.PatchSHA256 == "" || in.PatchSHA256 != t.PatchSHA256 {
 		return failure(http.StatusConflict, "差分が更新されています。画面を読み直してから承認してください")
 	}
-	now := a.ingest.now()
-	since := now.Sub(time.Unix(t.UpdatedAt, 0))
-	stale := t.Status == statusApproved && since > publishStale
-	if t.Status != statusAwaitingApproval && !stale {
+	if t.Status != statusAwaitingApproval || t.WaitKind != waitKindApproval || t.WaitToken == "" {
 		return errState
 	}
+	now := a.ingest.now()
+	since := now.Sub(time.Unix(t.UpdatedAt, 0))
 	settings := defaultSandboxSettings(a.config.guestImage)
 	if err := a.store.Setting(ctx, settingSandbox, &settings); err != nil {
 		return err
 	}
-	if !stale && since > time.Duration(settings.RetentionHours)*time.Hour {
+	if since > time.Duration(settings.RetentionHours)*time.Hour {
 		return failure(http.StatusConflict, "保持時間を過ぎたため、承認できません。再試行してください")
 	}
 	patch, err := a.blob(ctx, "artifacts/"+t.id()+"/patch.diff")
@@ -717,14 +787,24 @@ func (a *api) approve(ctx context.Context, c caller, t taskRecord, body []byte) 
 	if len(patch) == 0 || len(patch) > patchLimit {
 		return failure(http.StatusConflict, "差分を表示できないため、承認できません")
 	}
-	err = a.update(ctx, t.id(), []string{t.Status}, map[string]any{
+	err = a.update(ctx, t.id(), []string{statusAwaitingApproval}, map[string]any{
 		"status": statusApproved, "reason": "", "approved_by": c.name, "approved_at": now.Unix(),
+		"wait_token": nil, "wait_kind": nil,
 	})
 	if err != nil {
 		return err
 	}
-	if err := a.send(ctx, Request{TaskID: t.id(), Action: actionPublish}); err != nil {
-		_, undo := a.store.Transition(ctx, t.id(), statusApproved, statusAwaitingApproval, "")
+	if err := a.ingest.flow.Resume(ctx, t.WaitToken, map[string]string{"action": "approve"}); err != nil {
+		_, undo := a.store.Update(ctx, t.id(), []string{statusApproved}, map[string]any{
+			"status": statusAwaitingApproval, "reason": t.Reason, "approved_by": "", "approved_at": 0,
+			"wait_token": t.WaitToken, "wait_kind": t.WaitKind,
+		})
+		if errors.Is(err, errStaleToken) {
+			if undo != nil {
+				return undo
+			}
+			return errState
+		}
 		return errors.Join(err, undo)
 	}
 	return a.audit(ctx, c, "承認", "#"+t.number())

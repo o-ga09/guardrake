@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -19,13 +20,13 @@ index 1111111..2222222 100644
 +--- not a header
 `
 
-func newAPI() (*api, *fakeStore, *fakeQueue, fakeBlobs) {
-	store, queue, blobs := newFakeStore(), &fakeQueue{}, fakeBlobs{}
+func newAPI() (*api, *fakeStore, *fakeFlow, fakeBlobs) {
+	store, fl, blobs := newFakeStore(), &fakeFlow{}, fakeBlobs{}
 	return &api{
-		ingest: &ingest{store: store, queue: queue, repos: []string{"o-ga09/sample"}, now: func() time.Time { return testNow }},
+		ingest: &ingest{store: store, flow: fl, repos: []string{"o-ga09/sample"}, now: func() time.Time { return testNow }},
 		store:  store, blobs: blobs,
 		config: apiConfig{region: "ap-northeast-1", model: "m"},
-	}, store, queue, blobs
+	}, store, fl, blobs
 }
 
 // apiRequest is a request of a user in the group, with a token API Gateway has
@@ -56,6 +57,7 @@ func awaiting(store *fakeStore, blobs fakeBlobs) {
 	store.add(taskRecord{
 		PK: "task#task_1", Status: statusAwaitingApproval, Repo: "o-ga09/sample", Branch: "main",
 		UserPrompt: "fix", UpdatedAt: testNow.Unix(), PatchSHA256: digest([]byte(patchText)),
+		WaitToken: "tok-approval-1", WaitKind: waitKindApproval, Permission: permissionAsk,
 	})
 }
 
@@ -74,28 +76,32 @@ func TestAPIRoles(t *testing.T) {
 		"viewer approves":   apiRequest("POST", "/tasks/task_1/approve", "viewer", approval()),
 		"approver settings": apiRequest("PUT", "/security", "approver", `{}`),
 	} {
-		a, store, queue, blobs := newAPI()
+		a, store, fl, blobs := newAPI()
 		awaiting(store, blobs)
-		if res := call(t, a, req); res.StatusCode != 403 || len(queue.bodies) != 0 {
-			t.Errorf("%s: status %d, %d messages", name, res.StatusCode, len(queue.bodies))
+		if res := call(t, a, req); res.StatusCode != 403 || len(fl.started) != 0 || len(fl.resumed) != 0 {
+			t.Errorf("%s: status %d, started %d, resumed %d", name, res.StatusCode, len(fl.started), len(fl.resumed))
 		}
 	}
 }
 
 func TestAPICreatesATask(t *testing.T) {
-	a, store, queue, _ := newAPI()
+	a, store, fl, _ := newAPI()
 	res := call(t, a, apiRequest("POST", "/tasks", "approver",
-		`{"repo":"o-ga09/sample","branch":"main","prompt":"x","title":"T","run_tests":true}`))
+		`{"repo":"o-ga09/sample","branch":"main","prompt":"x","title":"T","run_tests":true,"permission":"auto_edit"}`))
 	if res.StatusCode != 202 || res.Body != "task_1" {
 		t.Fatalf("status %d: %s", res.StatusCode, res.Body)
 	}
-	got := sent(t, queue)
-	if len(got) != 1 || got[0].TimeoutMinutes != 10 || !got[0].AddTests || store.records["task_1"].Requester != "dev" {
-		t.Errorf("sent %+v", got)
+	if len(fl.started) != 1 || fl.started[0].Input.TaskID != "task_1" {
+		t.Fatalf("started %+v", fl.started)
+	}
+	r := store.records["task_1"]
+	if r.TimeoutMinutes != 10 || !r.AddTests || r.Requester != "dev" || r.Permission != permissionAutoEdit {
+		t.Errorf("record %+v", r)
 	}
 	for _, body := range []string{
 		`{"repo":"other/repo","prompt":"x"}`,
 		`{"repo":"o-ga09/sample","branch":"--upload-pack=x","prompt":"x"}`,
+		`{"repo":"o-ga09/sample","prompt":"x","permission":"root"}`,
 	} {
 		if res := call(t, a, apiRequest("POST", "/tasks", "admin", body)); res.StatusCode != 400 {
 			t.Errorf("%s: status %d", body, res.StatusCode)
@@ -104,10 +110,10 @@ func TestAPICreatesATask(t *testing.T) {
 }
 
 func TestAPIApprovesOnlyThePatchThatWasShownAndOnlyOnce(t *testing.T) {
-	a, store, queue, blobs := newAPI()
+	a, store, fl, blobs := newAPI()
 	awaiting(store, blobs)
 	other := apiRequest("POST", "/tasks/task_1/approve", "approver", `{"patch_sha256":"abc"}`)
-	if res := call(t, a, other); res.StatusCode != 409 || len(queue.bodies) != 0 {
+	if res := call(t, a, other); res.StatusCode != 409 || len(fl.resumed) != 0 {
 		t.Fatalf("status %d", res.StatusCode)
 	}
 	req := apiRequest("POST", "/tasks/task_1/approve", "approver", approval())
@@ -117,38 +123,108 @@ func TestAPIApprovesOnlyThePatchThatWasShownAndOnlyOnce(t *testing.T) {
 	if res := call(t, a, req); res.StatusCode != 409 {
 		t.Errorf("second approval: status %d", res.StatusCode)
 	}
-	if got := sent(t, queue); len(got) != 1 || got[0].Action != actionPublish || store.records["task_1"].ApprovedBy != "dev" {
-		t.Errorf("sent %+v", got)
+	if len(fl.resumed) != 1 || fl.resumed[0].Token != "tok-approval-1" || fl.resumed[0].Output != `{"action":"approve"}` {
+		t.Errorf("resumed %+v", fl.resumed)
+	}
+	r := store.records["task_1"]
+	if r.ApprovedBy != "dev" || r.WaitToken != "" || r.WaitKind != "" {
+		t.Errorf("record %+v", r)
+	}
+}
+
+func TestAPIApproveRefusesWrongWaitKindAndRollsBackOnError(t *testing.T) {
+	a, store, fl, blobs := newAPI()
+	awaiting(store, blobs)
+	r := store.records["task_1"]
+	r.WaitKind = waitKindCI
+	store.add(r)
+	if res := call(t, a, apiRequest("POST", "/tasks/task_1/approve", "approver", approval())); res.StatusCode != 409 || len(fl.resumed) != 0 {
+		t.Fatalf("ci wait kind: status %d", res.StatusCode)
+	}
+
+	// Transient error rolls back status and token so approval can be retried.
+	a, store, fl, blobs = newAPI()
+	awaiting(store, blobs)
+	fl.resumeErr = errors.New("sfn unavailable")
+	if res := call(t, a, apiRequest("POST", "/tasks/task_1/approve", "approver", approval())); res.StatusCode != 500 {
+		t.Fatalf("transient error: status %d", res.StatusCode)
+	}
+	if store.status["task_1"] != statusAwaitingApproval || store.records["task_1"].WaitToken != "tok-approval-1" || store.records["task_1"].ApprovedBy != "" {
+		t.Errorf("after rollback: status %q, record %+v", store.status["task_1"], store.records["task_1"])
+	}
+
+	// Stale / timed-out token returns 409 Conflict.
+	fl.resumeErr = errStaleToken
+	if res := call(t, a, apiRequest("POST", "/tasks/task_1/approve", "approver", approval())); res.StatusCode != 409 {
+		t.Fatalf("stale token: status %d", res.StatusCode)
 	}
 }
 
 func TestAPIDoesNotApproveAfterTheRetention(t *testing.T) {
-	a, store, queue, blobs := newAPI()
+	a, store, fl, blobs := newAPI()
 	awaiting(store, blobs)
 	a.ingest.now = func() time.Time { return testNow.Add(25 * time.Hour) }
-	if res := call(t, a, apiRequest("POST", "/tasks/task_1/approve", "admin", approval())); res.StatusCode != 409 || len(queue.bodies) != 0 {
+	if res := call(t, a, apiRequest("POST", "/tasks/task_1/approve", "admin", approval())); res.StatusCode != 409 || len(fl.resumed) != 0 {
 		t.Errorf("status %d", res.StatusCode)
 	}
 }
 
-func TestAPIRevisionStartsFromThePatch(t *testing.T) {
-	a, store, queue, blobs := newAPI()
+func TestAPIRevisionResumesFlowAndUpdatesPermission(t *testing.T) {
+	a, store, fl, blobs := newAPI()
 	awaiting(store, blobs)
-	res := call(t, a, apiRequest("POST", "/tasks/task_1/messages", "approver", `{"text":"also this"}`))
-	got := sent(t, queue)
-	if res.StatusCode != 204 || len(got) != 1 || !got[0].Revise || got[0].UserPrompt != "fix\n\nalso this" {
-		t.Errorf("status %d, sent %+v", res.StatusCode, got)
+	res := call(t, a, apiRequest("POST", "/tasks/task_1/messages", "approver", `{"text":"also this","permission":"bypass"}`))
+	if res.StatusCode != 204 || len(fl.resumed) != 1 || fl.resumed[0].Token != "tok-approval-1" {
+		t.Fatalf("status %d, resumed %+v", res.StatusCode, fl.resumed)
 	}
-	if store.status["task_1"] != statusQueued {
-		t.Errorf("status %q", store.status["task_1"])
+	if fl.resumed[0].Output != `{"action":"revise","revise":true}` {
+		t.Errorf("output %s", fl.resumed[0].Output)
+	}
+	r := store.records["task_1"]
+	if store.status["task_1"] != statusQueued || r.Permission != permissionBypass || r.WaitToken != "" || r.request().UserPrompt != "fix\n\nalso this" {
+		t.Errorf("record %+v", r)
+	}
+	if res := call(t, a, apiRequest("POST", "/tasks/task_1/messages", "approver", `{"text":"x","permission":"nope"}`)); res.StatusCode != 400 {
+		t.Errorf("bad permission: status %d", res.StatusCode)
 	}
 }
 
-func TestAPIDetailShowsTheArtifacts(t *testing.T) {
+func TestAPIDiscardAndRetryFromAwaitingAndEndedStates(t *testing.T) {
+	a, store, fl, blobs := newAPI()
+	awaiting(store, blobs)
+	if res := call(t, a, apiRequest("POST", "/tasks/task_1/discard", "approver", "")); res.StatusCode != 204 {
+		t.Fatalf("discard awaiting: status %d", res.StatusCode)
+	}
+	if len(fl.resumed) != 1 || fl.resumed[0].Output != `{"action":"discard"}` || store.status["task_1"] != statusDiscarded {
+		t.Errorf("discard awaiting: status %q, resumed %+v", store.status["task_1"], fl.resumed)
+	}
+
+	// Retry from expired starts a new execution.
+	store.add(taskRecord{PK: "task#task_2", Status: statusExpired, Repo: "o-ga09/sample", Branch: "main", UserPrompt: "x"})
+	if res := call(t, a, apiRequest("POST", "/tasks/task_2/retry", "approver", "")); res.StatusCode != 204 {
+		t.Fatalf("retry expired: status %d", res.StatusCode)
+	}
+	if len(fl.started) != 1 || fl.started[0].Input.TaskID != "task_2" || store.status["task_2"] != statusQueued {
+		t.Errorf("retry expired: status %q, started %+v", store.status["task_2"], fl.started)
+	}
+
+	// Discard from failed updates the table directly without calling Resume.
+	store.add(taskRecord{PK: "task#task_3", Status: statusFailed, Repo: "o-ga09/sample", Branch: "main", UserPrompt: "x"})
+	if res := call(t, a, apiRequest("POST", "/tasks/task_3/discard", "approver", "")); res.StatusCode != 204 {
+		t.Fatalf("discard failed: status %d", res.StatusCode)
+	}
+	if store.status["task_3"] != statusDiscarded || len(fl.resumed) != 1 {
+		t.Errorf("discard failed: status %q, resumed %d", store.status["task_3"], len(fl.resumed))
+	}
+}
+
+func TestAPIDetailShowsTheArtifactsAndHidesWaitToken(t *testing.T) {
 	a, store, _, blobs := newAPI()
 	awaiting(store, blobs)
 	blobs["artifacts/task_1/test.log"] = []byte("time=2027-01-15T08:00:00Z level=INFO msg=tool\n--- FAIL: TestA (0s)\n--- PASS: TestA (0s)\nok  \texample\t1s\ntoken ghp_abcdefghijklmnopqrstuvwxyz\n")
 	res := call(t, a, apiRequest("GET", "/tasks/task_1", "viewer", ""))
+	if strings.Contains(res.Body, "tok-approval-1") || strings.Contains(res.Body, "wait_token") {
+		t.Fatalf("wait token leaked in response: %s", res.Body)
+	}
 	var out struct {
 		PatchSHA256 string              `json:"patchSha256"`
 		Files       []fileChange        `json:"files"`

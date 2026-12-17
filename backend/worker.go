@@ -39,10 +39,24 @@ type taskResult struct {
 	summary string
 }
 
+// workerMessage is sent to the tasks queue by Step Functions RunAgent.
+type workerMessage struct {
+	Request   Request `json:"request"`
+	TaskToken string  `json:"task_token"`
+}
+
+// workerOutput is sent back to Step Functions via SendTaskSuccess.
+type workerOutput struct {
+	Passed   bool   `json:"passed"`
+	HasPatch bool   `json:"has_patch"`
+	Reason   string `json:"reason"`
+}
+
 // worker runs the tasks of the queue.
 type worker struct {
 	store taskStore
 	blobs blobs
+	flow  flow
 	run   func(ctx context.Context, workspace, prompt string, seed []byte, timeout time.Duration) (taskResult, error)
 }
 
@@ -61,20 +75,19 @@ func (w *worker) handle(ctx context.Context, e events.SQSEvent) (events.SQSEvent
 }
 
 func (w *worker) process(ctx context.Context, m events.SQSMessage) error {
-	var r Request
-	if err := json.Unmarshal([]byte(m.Body), &r); err != nil {
+	var msg workerMessage
+	if err := json.Unmarshal([]byte(m.Body), &msg); err != nil {
 		return fmt.Errorf("read the request: %w", err)
 	}
-	started, err := w.store.Transition(ctx, r.TaskID, statusQueued, statusRunning, "")
-	if err != nil {
-		return err
+	r := msg.Request
+	from := []string{statusQueued}
+	if r.Autofix {
+		from = []string{statusQueued, statusCompleted}
 	}
-	if !started {
-		// The message is back although the task is still running: the function
-		// stopped before it could say how the task ended.
-		if m.Attributes["ApproximateReceiveCount"] != "1" {
-			_, err = w.store.Transition(ctx, r.TaskID, statusRunning, statusFailed, "the worker stopped during the task")
-		}
+	started, err := w.store.Update(ctx, r.TaskID, from, map[string]any{
+		"status": statusRunning, "reason": "",
+	})
+	if err != nil || !started {
 		return err
 	}
 
@@ -91,32 +104,36 @@ func (w *worker) process(ctx context.Context, m events.SQSMessage) error {
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 
-	status, reason := statusAwaitingApproval, ""
+	out := workerOutput{Passed: result.passed, HasPatch: len(result.patch) > 0}
 	switch {
 	case runErr != nil:
-		status, reason = statusFailed, runErr.Error()
-		result.log = append(result.log, []byte("\n"+reason+"\n")...)
+		out.Passed, out.Reason = false, runErr.Error()
+		result.log = append(result.log, []byte("\n"+out.Reason+"\n")...)
 	case !result.passed:
-		status, reason = statusFailed, "the tests failed"
+		out.Reason = "the tests failed"
 	case len(result.patch) == 0:
-		status, reason = statusFailed, "nothing was changed"
+		out.Reason = "nothing was changed"
 	}
 	prefix := "artifacts/" + r.TaskID + "/"
 	if err := errors.Join(
 		w.blobs.Put(save, prefix+"patch.diff", result.patch),
 		w.blobs.Put(save, prefix+"test.log", result.log),
 	); err != nil {
-		status, reason = statusFailed, "the artifacts could not be saved: "+err.Error()
+		out.Passed, out.Reason = false, "the artifacts could not be saved: "+err.Error()
 	}
-	_, err = w.store.Update(save, r.TaskID, []string{statusRunning}, map[string]any{
-		"status":           status,
-		"reason":           reason,
+	if _, err := w.store.Update(save, r.TaskID, []string{statusRunning}, map[string]any{
+		"reason":           out.Reason,
 		"duration_seconds": int(took.Seconds()),
 		"summary":          result.summary,
 		// What is approved is this patch and no other.
 		"patch_sha256": digest(result.patch),
-	})
-	return err
+	}); err != nil {
+		return err
+	}
+	if err := w.flow.Resume(save, msg.TaskToken, out); err != nil && !errors.Is(err, errStaleToken) {
+		return err
+	}
+	return nil
 }
 
 func (w *worker) execute(ctx context.Context, r Request) (taskResult, error) {

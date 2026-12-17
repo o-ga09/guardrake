@@ -12,6 +12,7 @@ export const statusLabels: Record<TaskStatus, { label: string; tone: Tone }> = {
   completed: { label: "完了", tone: "neutral" },
   failed: { label: "失敗", tone: "danger" },
   discarded: { label: "破棄", tone: "neutral" },
+  expired: { label: "期限切れ", tone: "neutral" },
 };
 
 export const sandboxLabels: Record<TaskStatus, string> = {
@@ -23,6 +24,7 @@ export const sandboxLabels: Record<TaskStatus, string> = {
   completed: "完了(破棄済み)",
   failed: "失敗",
   discarded: "破棄済み",
+  expired: "期限切れ(破棄済み)",
 };
 
 export const taskNumber = (id: string) => `#${id.replace(/^task_/, "")}`;

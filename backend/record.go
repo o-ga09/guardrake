@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"time"
@@ -28,7 +29,13 @@ type taskRecord struct {
 	AddTests        bool          `dynamodbav:"add_tests,omitempty"`
 	TimeoutMinutes  int           `dynamodbav:"timeout_minutes,omitempty"`
 	Requester       string        `dynamodbav:"requester,omitempty"`
+	Permission      string        `dynamodbav:"permission,omitempty"`
 	BaseSHA         string        `dynamodbav:"base_sha,omitempty"`
+	HeadSHA         string        `dynamodbav:"head_sha,omitempty"`
+	LastAutofixSHA  string        `dynamodbav:"last_autofix_sha,omitempty"`
+	WaitToken       string        `dynamodbav:"wait_token,omitempty"`
+	WaitKind        string        `dynamodbav:"wait_kind,omitempty"`
+	ExecutionARN    string        `dynamodbav:"execution_arn,omitempty"`
 	PatchSHA256     string        `dynamodbav:"patch_sha256,omitempty"`
 	DurationSeconds int           `dynamodbav:"duration_seconds,omitempty"`
 	Summary         string        `dynamodbav:"summary,omitempty"`
@@ -53,6 +60,7 @@ func newTaskRecord(r Request, now time.Time) taskRecord {
 		UserPrompt: r.UserPrompt, CreatedAt: now.Unix(), UpdatedAt: now.Unix(),
 		Title: r.Title, Origin: r.Origin, AddTests: r.AddTests, SlackNotify: r.SlackNotify,
 		TimeoutMinutes: r.TimeoutMinutes, Requester: r.Requester,
+		Permission: cmp.Or(r.Permission, permissionAsk),
 	}
 }
 
@@ -60,6 +68,9 @@ func (t taskRecord) id() string { return strings.TrimPrefix(t.PK, "task#") }
 
 // number is the part of the ID that people use.
 func (t taskRecord) number() string { return strings.TrimPrefix(t.id(), "task_") }
+
+// permission returns the task's permission level, defaulting to ask.
+func (t taskRecord) permission() string { return cmp.Or(t.Permission, permissionAsk) }
 
 // title is the one the user gave, or the first line of the request.
 func (t taskRecord) title() string {
