@@ -278,3 +278,18 @@ func TestAPISavesSettings(t *testing.T) {
 		t.Errorf("status %d", res.StatusCode)
 	}
 }
+
+func TestAPIIntegrationsAndDashboardShowDailyUsageCost(t *testing.T) {
+	a, store, _, _ := newAPI()
+	today := testNow.UTC().Format("2006-01-02")
+	store.usage[today] = dailyUsage{PK: "usage#" + today, TotalTokens: 12000, CostMicrosUSD: 1_230_000}
+
+	res := call(t, a, apiRequest("GET", "/integrations", "viewer", ""))
+	if res.StatusCode != 200 || !strings.Contains(res.Body, "本日のコスト") || !strings.Contains(res.Body, "推定 $1.23 (12000 tokens)") {
+		t.Errorf("integrations = %d %s", res.StatusCode, res.Body)
+	}
+	dash := call(t, a, apiRequest("GET", "/dashboard", "viewer", ""))
+	if dash.StatusCode != 200 || !strings.Contains(dash.Body, `"llmCostUsd":1.23`) {
+		t.Errorf("dashboard = %d %s", dash.StatusCode, dash.Body)
+	}
+}

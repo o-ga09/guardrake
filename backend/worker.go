@@ -46,6 +46,9 @@ type taskResult struct {
 	summary string
 	// egress holds aggregated outbound network events from the Claude guest.
 	egress []egressEntry
+	// usage records model-level token usage and estimated cost for this run.
+	usage              taskUsage
+	tokenLimitExceeded bool
 }
 
 // workerMessage is sent to the tasks queue by Step Functions RunAgent.
@@ -63,10 +66,12 @@ type workerOutput struct {
 
 // worker runs the tasks of the queue.
 type worker struct {
-	store taskStore
-	blobs blobs
-	flow  flow
-	run   func(ctx context.Context, workspace, prompt string, seed []byte, timeout time.Duration) (taskResult, error)
+	store           taskStore
+	blobs           blobs
+	flow            flow
+	dailyTokenLimit int64
+	now             func() time.Time
+	run             func(ctx context.Context, workspace, prompt string, seed []byte, timeout time.Duration) (taskResult, error)
 }
 
 // handle reports a message as failed only when the state of its task could not
@@ -83,12 +88,34 @@ func (w *worker) handle(ctx context.Context, e events.SQSEvent) (events.SQSEvent
 	return res, nil
 }
 
+func (w *worker) clock() time.Time {
+	if w.now != nil {
+		return w.now()
+	}
+	return time.Now()
+}
+
 func (w *worker) process(ctx context.Context, m events.SQSMessage) error {
 	var msg workerMessage
 	if err := json.Unmarshal([]byte(m.Body), &msg); err != nil {
 		return fmt.Errorf("read the request: %w", err)
 	}
 	r := msg.Request
+	today := w.clock().UTC().Format("2006-01-02")
+	if w.dailyTokenLimit > 0 {
+		du, err := w.store.DailyUsage(ctx, today)
+		if err != nil || du.TotalTokens >= w.dailyTokenLimit {
+			reason := "1 日のトークン使用量の上限に達しました"
+			if err != nil {
+				slog.Error("daily usage check failed (failing closed)", "task", r.TaskID, "error", err)
+				reason = "1 日のトークン使用量を確認できなかったため実行を中止しました"
+			}
+			if rErr := w.flow.Resume(ctx, msg.TaskToken, workerOutput{Passed: false, Reason: reason}); rErr != nil && !errors.Is(rErr, errStaleToken) {
+				return rErr
+			}
+			return nil
+		}
+	}
 	from := []string{statusQueued}
 	if r.Autofix {
 		from = []string{statusQueued, statusCompleted}
@@ -115,6 +142,9 @@ func (w *worker) process(ctx context.Context, m events.SQSMessage) error {
 
 	out := workerOutput{Passed: result.passed, HasPatch: len(result.patch) > 0}
 	switch {
+	case result.tokenLimitExceeded || errors.Is(runErr, errTokenLimitExceeded):
+		out.Passed, out.Reason = false, errTokenLimitExceeded.Error()
+		result.log = append(result.log, []byte("\n"+out.Reason+"\n")...)
 	case runErr != nil:
 		out.Passed, out.Reason = false, runErr.Error()
 		result.log = append(result.log, []byte("\n"+out.Reason+"\n")...)
@@ -138,19 +168,51 @@ func (w *worker) process(ctx context.Context, m events.SQSMessage) error {
 		out.Passed, out.Reason = false, "the artifacts could not be saved: "+err.Error()
 	}
 	w.auditBlockedEgress(save, r.TaskID, egressList)
-	if _, err := w.store.Update(save, r.TaskID, []string{statusRunning}, map[string]any{
+	set := map[string]any{
 		"reason":           out.Reason,
 		"duration_seconds": int(took.Seconds()),
 		"summary":          result.summary,
 		// What is approved is this patch and no other.
 		"patch_sha256": digest(result.patch),
-	}); err != nil {
+	}
+	if result.usage.TotalTokens > 0 {
+		set["usage"] = result.usage
+	}
+	if _, err := w.store.Update(save, r.TaskID, []string{statusRunning}, set); err != nil {
 		return err
 	}
+	w.recordDailyUsage(save, today, result.usage)
 	if err := w.flow.Resume(save, msg.TaskToken, out); err != nil && !errors.Is(err, errStaleToken) {
 		return err
 	}
 	return nil
+}
+
+func (w *worker) recordDailyUsage(ctx context.Context, date string, u taskUsage) {
+	if u.TotalTokens <= 0 {
+		return
+	}
+	du, err := w.store.AddDailyUsage(ctx, date, u)
+	if err != nil {
+		// Metering write failures never break the task outcome.
+		slog.Error("record daily usage", "date", date, "error", err)
+		return
+	}
+	if w.dailyTokenLimit > 0 && du.TotalTokens*100 >= w.dailyTokenLimit*80 {
+		warned, err := w.store.MarkDailyWarned(ctx, date)
+		if err != nil {
+			slog.Error("mark daily warning", "date", date, "error", err)
+			return
+		}
+		if warned {
+			_ = w.store.Audit(ctx, auditEntry{
+				Action: "トークン使用量が日次上限の 80% に到達",
+				Target: date,
+				Actor:  "system",
+				Result: "done",
+			})
+		}
+	}
 }
 
 func (w *worker) auditBlockedEgress(ctx context.Context, taskID string, entries []egressEntry) {

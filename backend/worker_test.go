@@ -305,3 +305,90 @@ func TestWorkerSavesEgressJSONAndAuditsBlockedHosts(t *testing.T) {
 		t.Errorf("empty egress: json=%q, audit=%+v", blobs2["artifacts/task_1/egress.json"], store2.audit)
 	}
 }
+
+func TestWorkerRecordsUsageWarnsAt80PercentAndHandlesLimits(t *testing.T) {
+	today := testNow.UTC().Format("2006-01-02")
+
+	t.Run("records task usage and fires 80% audit warning once", func(t *testing.T) {
+		usage := taskUsage{
+			Models:        map[string]tokenCounts{"claude-sonnet-4-6": {InputTokens: 600, OutputTokens: 250, TotalTokens: 850, CostMicrosUSD: 5000, CostKnown: true}},
+			TotalTokens:   850,
+			CostMicrosUSD: 5000,
+			CostKnown:     true,
+		}
+		w, store, _, fl := newWorker(t, taskResult{patch: []byte("diff"), log: []byte("ok"), passed: true, usage: usage}, nil)
+		w.dailyTokenLimit = 1000
+		w.now = func() time.Time { return testNow }
+		work(t, w, message(t, request, "tok-u1"))
+
+		if out := workerOutcome(t, fl); !out.Passed {
+			t.Fatalf("out %+v", out)
+		}
+		if store.records["task_1"].Usage == nil || store.records["task_1"].Usage.TotalTokens != 850 {
+			t.Errorf("task usage = %+v", store.records["task_1"].Usage)
+		}
+		if du := store.usage[today]; du.TotalTokens != 850 || !du.Warned80 {
+			t.Errorf("daily usage = %+v", du)
+		}
+		if len(store.audit) != 1 || !strings.Contains(store.audit[0].Action, "80%") {
+			t.Errorf("audit = %+v", store.audit)
+		}
+	})
+
+	t.Run("per-task token limit fails task with clear reason", func(t *testing.T) {
+		w, _, _, fl := newWorker(t, taskResult{patch: []byte("diff"), log: []byte("ok"), passed: true, tokenLimitExceeded: true}, nil)
+		work(t, w, message(t, request, "tok-cap"))
+		if out := workerOutcome(t, fl); out.Passed || out.Reason != errTokenLimitExceeded.Error() {
+			t.Errorf("out = %+v", out)
+		}
+	})
+
+	t.Run("daily limit blocks before starting sandbox", func(t *testing.T) {
+		ran := false
+		w, store, _, fl := newWorker(t, taskResult{patch: []byte("diff"), passed: true}, nil)
+		w.dailyTokenLimit = 1000
+		w.now = func() time.Time { return testNow }
+		w.run = func(context.Context, string, string, []byte, time.Duration) (taskResult, error) {
+			ran = true
+			return taskResult{}, nil
+		}
+		store.usage[today] = dailyUsage{PK: "usage#" + today, TotalTokens: 1000}
+		work(t, w, message(t, request, "tok-day"))
+		if ran || store.status["task_1"] != statusQueued {
+			t.Fatalf("ran=%v status=%q", ran, store.status["task_1"])
+		}
+		if out := workerOutcome(t, fl); out.Passed || !strings.Contains(out.Reason, "1 日") {
+			t.Errorf("out = %+v", out)
+		}
+	})
+
+	t.Run("daily usage read failure fails closed", func(t *testing.T) {
+		ran := false
+		w, store, _, fl := newWorker(t, taskResult{}, nil)
+		w.dailyTokenLimit = 1000
+		w.now = func() time.Time { return testNow }
+		w.run = func(context.Context, string, string, []byte, time.Duration) (taskResult, error) {
+			ran = true
+			return taskResult{}, nil
+		}
+		store.usageErr = errors.New("ddb error")
+		work(t, w, message(t, request, "tok-err"))
+		if ran {
+			t.Fatal("sandbox ran despite daily usage read error")
+		}
+		if out := workerOutcome(t, fl); out.Passed {
+			t.Errorf("out = %+v, want failed", out)
+		}
+	})
+
+	t.Run("daily usage write error does not fail completed task", func(t *testing.T) {
+		usage := taskUsage{TotalTokens: 100, CostMicrosUSD: 100, CostKnown: true}
+		w, store, _, fl := newWorker(t, taskResult{patch: []byte("diff"), log: []byte("ok"), passed: true, usage: usage}, nil)
+		// dailyTokenLimit=0 skips pre-check so usageErr only triggers during AddDailyUsage.
+		store.usageErr = errors.New("write throttled")
+		work(t, w, message(t, request, "tok-werr"))
+		if out := workerOutcome(t, fl); !out.Passed {
+			t.Errorf("task failed due to metering write error: %+v", out)
+		}
+	})
+}

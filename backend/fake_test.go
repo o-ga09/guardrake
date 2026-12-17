@@ -8,16 +8,20 @@ import (
 	"io/fs"
 	"slices"
 	"strconv"
+	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 )
 
 type fakeStore struct {
+	mu       sync.Mutex
 	claimed  map[string]bool
 	status   map[string]string
 	reason   map[string]string
 	records  map[string]taskRecord
 	settings map[string][]byte
+	usage    map[string]dailyUsage
+	usageErr error
 	audit    []auditEntry
 	ids      int
 }
@@ -25,7 +29,7 @@ type fakeStore struct {
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		claimed: map[string]bool{}, status: map[string]string{}, reason: map[string]string{},
-		records: map[string]taskRecord{}, settings: map[string][]byte{},
+		records: map[string]taskRecord{}, settings: map[string][]byte{}, usage: map[string]dailyUsage{},
 	}
 }
 
@@ -131,6 +135,53 @@ func (s *fakeStore) Audit(_ context.Context, e auditEntry) error {
 }
 
 func (s *fakeStore) AuditLog(context.Context) ([]auditEntry, error) { return s.audit, nil }
+
+func (s *fakeStore) DailyUsage(_ context.Context, date string) (dailyUsage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.usageErr != nil {
+		return dailyUsage{}, s.usageErr
+	}
+	d := s.usage[date]
+	d.PK = "usage#" + date
+	return d, nil
+}
+
+func (s *fakeStore) AddDailyUsage(_ context.Context, date string, u taskUsage) (dailyUsage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.usageErr != nil {
+		return dailyUsage{}, s.usageErr
+	}
+	d := s.usage[date]
+	d.PK = "usage#" + date
+	for _, c := range u.Models {
+		d.InputTokens += c.InputTokens
+		d.OutputTokens += c.OutputTokens
+		d.CacheCreation += c.CacheCreationTokens
+		d.CacheRead += c.CacheReadTokens
+	}
+	d.TotalTokens += u.TotalTokens
+	d.CostMicrosUSD += u.CostMicrosUSD
+	if u.TotalTokens > 0 && !u.CostKnown {
+		d.CostUnknown++
+	}
+	s.usage[date] = d
+	return d, nil
+}
+
+func (s *fakeStore) MarkDailyWarned(_ context.Context, date string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.usage[date]
+	if d.Warned80 {
+		return false, nil
+	}
+	d.PK = "usage#" + date
+	d.Warned80 = true
+	s.usage[date] = d
+	return true, nil
+}
 
 func (s *fakeStore) Claim(_ context.Context, delivery string) (bool, error) {
 	if s.claimed[delivery] {

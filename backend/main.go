@@ -80,8 +80,9 @@ type options struct {
 	timeout   time.Duration
 	command   []string
 	// task is the request to the agent. Empty runs the command only.
-	task string
-	llm  gollem.LLMClient
+	task  string
+	model string
+	llm   gollem.LLMClient
 	// claude is how Claude Code, which makes the changes of a task, is run.
 	claude claudeConfig
 	// seed is a patch the workspace starts with. It is part of the patch that
@@ -91,6 +92,8 @@ type options struct {
 	summary *string
 	// egress receives the aggregated outbound network log of Claude Code. It may be nil.
 	egress *[]egressEntry
+	// meter tracks token usage across Gemini and Claude for the task. It may be nil.
+	meter *usageMeter
 }
 
 // run writes what happens to logs and the patch to patch, and returns the exit
@@ -152,6 +155,7 @@ func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 		}
 		claudeCfg := o.claude
 		claudeCfg.Gateway = gw
+		claudeCfg.Meter = o.meter
 		stopClaude := func() error {
 			if claude == nil {
 				return nil
@@ -166,7 +170,7 @@ func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 				*o.egress = gw.Entries()
 			}
 		}()
-		out, err := Orchestrate(limited, o.llm, Task{
+		out, err := Orchestrate(limited, wrapMeteredLLM(o.llm, o.model, o.meter), Task{
 			Code: func(ctx context.Context, instruction string) (answer string, err error) {
 				if claude == nil {
 					if claude, err = startClaude(ctx, config, claudeCfg, logger); err != nil {
