@@ -30,17 +30,19 @@ var claudeHosts = []string{"api.anthropic.com", "platform.claude.com"}
 type claudeConfig struct {
 	// Dir is the host directory mounted as guestClaude.
 	Dir string
-	// Token is the long-lived token of `claude setup-token`. It is the one
-	// secret of the host the guest is given.
+	// Token is the long-lived token of `claude setup-token`. It stays on the
+	// host inside claudeGateway and is never passed into the guest.
 	Token string
+	// Upstream overrides the Anthropic API base URL (used in tests).
+	Upstream string
 	// Model is empty for the CLI's default.
 	Model     string
 	WebSearch bool
 	// FetchDomains are the hosts WebFetch, and any program of the guest, may
-	// connect to besides claudeHosts. None turns WebFetch off.
+	// connect to besides the in-process Claude gateway. None turns WebFetch off.
 	FetchDomains []string
 	// Gateway controls and records the guest's outbound network traffic. If nil,
-	// startClaude builds one from claudeHosts and FetchDomains.
+	// startClaude builds one from FetchDomains and attaches the Claude gateway.
 	Gateway *egressGateway
 }
 
@@ -50,33 +52,45 @@ type claudeGuest struct {
 	sandbox *Sandbox
 	config  claudeConfig
 	gateway *egressGateway
+	proxy   *claudeGateway
 	logger  *slog.Logger
 	runs    int
 }
 
-func startClaude(ctx context.Context, sandbox SandboxConfig, config claudeConfig, logger *slog.Logger) (*claudeGuest, error) {
-	gw := config.Gateway
-	if gw == nil {
-		gw = newEgressGateway(claudeHosts, config.FetchDomains)
-	}
-	sandbox.NoBaseline = true
-	sandbox.ReadOnly = append(sandbox.ReadOnly, hostMount{filepath.Clean(config.Dir), guestClaude})
-	sandbox.Network = gw.Network()
-	sandbox.Env = []string{
-		"CLAUDE_CODE_OAUTH_TOKEN=" + config.Token,
+func claudeGuestEnv() []string {
+	return []string{
+		"CLAUDE_CODE_OAUTH_TOKEN=" + dummyClaudeToken,
+		"ANTHROPIC_BASE_URL=http://" + claudeGatewayHost,
 		"LD_LIBRARY_PATH=" + guestClaude + "/lib",
 		"DISABLE_AUTOUPDATER=1",
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
 	}
+}
+
+func startClaude(ctx context.Context, sandbox SandboxConfig, config claudeConfig, logger *slog.Logger) (*claudeGuest, error) {
+	eg := config.Gateway
+	if eg == nil {
+		eg = newEgressGateway(nil, config.FetchDomains)
+	}
+	proxy := newClaudeGateway(config.Token, config.Upstream)
+	proxy.attach(eg)
+
+	sandbox.NoBaseline = true
+	sandbox.ReadOnly = append(sandbox.ReadOnly, hostMount{filepath.Clean(config.Dir), guestClaude})
+	sandbox.Network = eg.Network()
+	sandbox.Env = claudeGuestEnv()
 	s, err := StartSandbox(ctx, sandbox)
 	if err != nil {
+		_ = proxy.Close()
 		return nil, fmt.Errorf("start the guest of Claude Code: %w", err)
 	}
-	return &claudeGuest{sandbox: s, config: config, gateway: gw, logger: logger}, nil
+	return &claudeGuest{sandbox: s, config: config, gateway: eg, proxy: proxy, logger: logger}, nil
 }
 
 func claudeNetwork(domains []string) linux.NetworkConfig {
-	return newEgressGateway(claudeHosts, domains).Network()
+	eg := newEgressGateway(nil, domains)
+	eg.policy.inProcess[claudeGatewayHost] = claudeGatewayPort
+	return eg.Network()
 }
 
 // args has every tool used without asking: the machine is what confines them.
@@ -126,7 +140,13 @@ func (g *claudeGuest) Code(ctx context.Context, instruction string) (string, err
 	return events.result, nil
 }
 
-func (g *claudeGuest) Close() error { return g.sandbox.Close() }
+func (g *claudeGuest) Close() error {
+	var proxyErr error
+	if g.proxy != nil {
+		proxyErr = g.proxy.Close()
+	}
+	return errors.Join(g.sandbox.Close(), proxyErr)
+}
 
 // withoutToken keeps the token the guest was given out of what a task leaves
 // behind. A patch that holds it is dropped: it would reach the repository. An

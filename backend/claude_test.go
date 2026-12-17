@@ -29,8 +29,11 @@ func TestClaudeNetwork(t *testing.T) {
 	ctx := context.Background()
 	pub := netip.MustParseAddr("93.184.216.34")
 	base := claudeNetwork(nil)
-	if !base.Permit(ctx, linuxnet.Destination{Network: "tcp", Names: []string{"api.anthropic.com"}, Addr: pub, Port: 443}) {
-		t.Error("api.anthropic.com:443 must be permitted")
+	if !base.Permit(ctx, linuxnet.Destination{Network: "tcp", Names: []string{"api.anthropic.com"}, Addr: pub, Port: 80}) {
+		t.Error("api.anthropic.com:80 (in-process gateway) must be permitted")
+	}
+	if base.Permit(ctx, linuxnet.Destination{Network: "tcp", Names: []string{"api.anthropic.com"}, Addr: pub, Port: 443}) {
+		t.Error("direct api.anthropic.com:443 must be denied")
 	}
 	if base.Permit(ctx, linuxnet.Destination{Network: "tcp", Names: []string{"pkg.go.dev"}, Addr: pub, Port: 443}) {
 		t.Error("pkg.go.dev must not be permitted without FetchDomains")
@@ -38,6 +41,20 @@ func TestClaudeNetwork(t *testing.T) {
 	withDomain := claudeNetwork([]string{"pkg.go.dev"})
 	if !withDomain.Permit(ctx, linuxnet.Destination{Network: "tcp", Names: []string{"pkg.go.dev"}, Addr: pub, Port: 443}) {
 		t.Error("pkg.go.dev:443 must be permitted with FetchDomains")
+	}
+}
+
+func TestClaudeGuestEnvIsolatesRealCredential(t *testing.T) {
+	env := claudeGuestEnv()
+	joined := strings.Join(env, "\n")
+	if !slices.Contains(env, "CLAUDE_CODE_OAUTH_TOKEN="+dummyClaudeToken) {
+		t.Errorf("missing dummy token: %v", env)
+	}
+	if !slices.Contains(env, "ANTHROPIC_BASE_URL=http://api.anthropic.com") {
+		t.Errorf("missing gateway base URL: %v", env)
+	}
+	if strings.Contains(joined, testToken) {
+		t.Errorf("real token leaked into guest env: %v", env)
 	}
 }
 
