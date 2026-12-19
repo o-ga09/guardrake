@@ -130,6 +130,7 @@ resource "aws_lambda_function" "ingest" {
       SLACK_SECRET_PARAMETER   = "/guardrake/${var.env}/slack-signing-secret"
       GITHUB_APP_ID            = var.github_app_id
       GITHUB_APP_KEY_PARAMETER = "/guardrake/${var.env}/github-app-private-key"
+      DAILY_TOKEN_LIMIT        = tostring(var.daily_token_limit)
     }
   }
   lifecycle {

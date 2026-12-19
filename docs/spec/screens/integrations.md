@@ -7,10 +7,15 @@
 | GitHub App | 接続中 | アカウント、対象リポジトリ数、権限(コードの読み書き、PR の作成)、ブランチの接頭辞 `agent/` |
 | Slack 連携 | 接続中 | チャンネル、スレッド返信、通知する状態 |
 | Amazon Bedrock | 接続中 | モデル、リージョン、本日のコスト |
-| Vertex AI | 接続中 | モデル、プロジェクト、本日のコスト |
+| Vertex AI | 接続中 | モデル、プロジェクト、本日のコスト(DynamoDB `usage#<YYYY-MM-DD>` の日次集計から換算した推定 USD とトークン数) |
 | AWS ホスト | 稼働中 | 基盤、ランタイム、稼働中の VM 数 |
 | GitHub Webhook | 有効 | イベント(Issue のラベル付与)、起点、署名の検証 |
 | GitLab | 未接続 | 用途、必要な権限(API の読み書き) |
+
+## 本日のコストの集計元
+
+- DynamoDB の日次集計項目 `usage#<YYYY-MM-DD>`(UTC 日付、TTL 90 日)を読み取り、Claude(Egress Gateway 経由)と Gemini(オーケストレータ)の合計トークン数と推定コストを表示する。
+- 単価表は環境変数 `TOKEN_PRICING_JSON` の設定値から読み込み、単価表にないモデルは費用を「不明」としつつトークン数を記録・表示する。
 
 ## Claude のログイン
 

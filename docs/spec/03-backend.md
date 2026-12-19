@@ -32,7 +32,11 @@ flowchart TD
     worker --> sandbox[go-linux ゲスト]
     worker --> llm[Vertex AI Gemini Neon]
     worker --> claude[go-linux ゲストの Claude Code]
+    claude -->|Permit / Connect| gw[Egress Gateway / プロセス内]
+    gw -->|credential 差し替え / 使用量計測| anthropic[Anthropic API]
+    gw -->|許可済みドメイン:443 のみ| ext[外部ホスト]
     web --> login[ログイン Lambda] --> ssm[(SSM: Claude のトークン)]
+    gw -.->|トークン読取| ssm
     sfn -->|状態更新 / 待機トークン保存| db[(DynamoDB: 状態とログ)]
     worker --> db
     worker --> s3[(S3: 成果物)]
@@ -55,13 +59,15 @@ flowchart TD
 
 | 区分 | 持つもの | 行うこと |
 | --- | --- | --- |
-| ホスト(信頼) | 認証情報 | 受付、Gemini の呼び出し、差分の抽出と検査、PR の作成 |
-| Claude Code のゲスト(非信頼) | Claude のトークンだけ、IAM ロールなし | コードの編集とコマンドの実行 |
+| ホスト(信頼) | 認証情報(Egress Gateway が保持・差し替え) | 受付、Gemini の呼び出し、外向き通信の制御と使用量計測、差分の抽出と検査、PR の作成 |
+| Claude Code のゲスト(非信頼) | credential なし(ダミー値のみ)、IAM ロールなし | コードの編集とコマンドの実行 |
 | テストのゲスト(非信頼) | 認証情報なし、IAM ロールなし | ビルドとテスト |
 
 - ゲストはタスクごとに新しく起動し、終了後すぐに破棄する。
-- テストのゲストは外部ネットワークに出られない。Claude Code のゲストは許可した接続先だけに出られる。どちらも `169.254.169.254` には到達できない。
+- テストのゲストは外部ネットワークに出られない。Claude Code のゲストはホスト側プロセス内の Egress Gateway を通じて、許可した接続先だけに出られる。どちらも `169.254.169.254` やプライベート IP には到達できない。
 - ゲストとのやり取りは、ホストがマウントしたワークスペースと、実行後の差分とログに限る。
+- トークン使用量は Claude(Gateway 通過時の JSON / SSE レスポンス)と Gemini(ホスト側オーケストレータ)をモデル別に集計し、タスクレコード(`usage`)と日次集計(`usage#<YYYY-MM-DD>`、TTL 90 日)へ保存する。
+- 自動起動トリガー(`github` / `slack`)は Bot・自己操作(PR コメント、Bot ラベル付与、`agent/task-<n>` push、Slack Bot 投稿)を除外し、日次トークン上限到達中およびチャネル別の日次起動上限超過時は起動を停止する(超過時は対象トリガーを自動無効化)。
 
 go-linux はワーカーと同じプロセス内で動く。そのため[権限の分離](02-architecture.md#権限の分離)に従い、ワーカーには GitHub の認証情報を置かない。
 

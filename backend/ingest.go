@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -50,6 +51,61 @@ type ingest struct {
 	// secret returns the signing secret of a source.
 	secret func(ctx context.Context, name string) (string, error)
 	now    func() time.Time
+	// triggerDailyLimit caps automatic runs per trigger channel per UTC day.
+	// Zero falls back to defaultTriggerDailyLimit.
+	triggerDailyLimit int
+	// dailyTokenLimit blocks automatic triggers once today's usage reaches the cap.
+	dailyTokenLimit int64
+}
+
+func (i *ingest) dailyTriggerLimit() int {
+	if i.triggerDailyLimit > 0 {
+		return i.triggerDailyLimit
+	}
+	return defaultTriggerDailyLimit
+}
+
+// autoTriggerBudgetOK reports whether an automatic trigger may run under today's
+// daily token cap. Manual web tasks are exempt; read errors fail closed.
+func (i *ingest) autoTriggerBudgetOK(ctx context.Context, channel string) bool {
+	if !isAutoTrigger(channel) || i.dailyTokenLimit <= 0 {
+		return true
+	}
+	today := i.now().UTC().Format("2006-01-02")
+	du, err := i.store.DailyUsage(ctx, today)
+	if err != nil {
+		slog.Error("auto trigger daily usage check failed (failing closed)", "channel", channel, "error", err)
+		return false
+	}
+	return du.TotalTokens < i.dailyTokenLimit
+}
+
+// consumeAutoTriggerQuota increments the per-channel daily run counter and
+// auto-disables the trigger (with an audit entry) if the cap is exceeded.
+func (i *ingest) consumeAutoTriggerQuota(ctx context.Context, channel string) (bool, error) {
+	if !isAutoTrigger(channel) {
+		return true, nil
+	}
+	today := i.now().UTC().Format("2006-01-02")
+	count, err := i.store.IncrementTriggerRun(ctx, channel, today)
+	if err != nil {
+		return false, err
+	}
+	if count > i.dailyTriggerLimit() {
+		if dErr := disableTrigger(ctx, i.settings, channel); dErr != nil {
+			slog.Error("auto-disable trigger failed", "channel", channel, "error", dErr)
+		}
+		if aErr := i.store.Audit(ctx, auditEntry{
+			Action: "起動上限に達したためトリガーを自動無効化",
+			Target: channel,
+			Actor:  "system",
+			Result: "blocked",
+		}); aErr != nil {
+			slog.Error("audit trigger auto-disable failed", "channel", channel, "error", aErr)
+		}
+		return false, nil
+	}
+	return true, nil
 }
 
 type httpResponse = events.APIGatewayV2HTTPResponse
@@ -106,7 +162,11 @@ func (i *ingest) github(ctx context.Context, headers map[string]string, body []b
 	}
 	var e struct {
 		Action string `json:"action"`
-		Label  struct {
+		Sender struct {
+			Login string `json:"login"`
+			Type  string `json:"type"`
+		} `json:"sender"`
+		Label struct {
 			Name string `json:"name"`
 		} `json:"label"`
 		Repository struct {
@@ -122,6 +182,10 @@ func (i *ingest) github(ctx context.Context, headers map[string]string, body []b
 		Comment struct {
 			Body              string `json:"body"`
 			AuthorAssociation string `json:"author_association"`
+			User              struct {
+				Login string `json:"login"`
+				Type  string `json:"type"`
+			} `json:"user"`
 		} `json:"comment"`
 	}
 	if err := json.Unmarshal(body, &e); err != nil {
@@ -129,12 +193,15 @@ func (i *ingest) github(ctx context.Context, headers map[string]string, body []b
 	}
 	var prompt string
 	// The payload of a comment on a pull request does not name its branch, so
-	// only issues are taken.
+	// only issues are taken. Bot/self actions are ignored to prevent loops.
 	switch event := headers["x-github-event"]; {
 	case e.Issue.PullRequest != nil:
+	case isBotUser(e.Sender.Type, e.Sender.Login):
 	case event == "issues" && e.Action == "labeled" && e.Label.Name == githubLabel:
 		prompt = strings.TrimSpace(e.Issue.Title + "\n\n" + e.Issue.Body)
-	case event == "issue_comment" && e.Action == "created" && slices.Contains(githubTrusted, e.Comment.AuthorAssociation):
+	case event == "issue_comment" && e.Action == "created" &&
+		!isBotUser(e.Comment.User.Type, e.Comment.User.Login) &&
+		slices.Contains(githubTrusted, e.Comment.AuthorAssociation):
 		if rest, ok := strings.CutPrefix(e.Comment.Body, githubCommand+" "); ok {
 			prompt = strings.TrimSpace(rest)
 		}
@@ -164,8 +231,10 @@ func (i *ingest) slack(ctx context.Context, headers map[string]string, body []by
 		Type      string `json:"type"`
 		Challenge string `json:"challenge"`
 		EventID   string `json:"event_id"`
-		Event     struct {
+		Event struct {
 			Type     string `json:"type"`
+			Subtype  string `json:"subtype"`
+			BotID    string `json:"bot_id"`
 			Text     string `json:"text"`
 			TS       string `json:"ts"`
 			ThreadTS string `json:"thread_ts"`
@@ -176,6 +245,9 @@ func (i *ingest) slack(ctx context.Context, headers map[string]string, body []by
 	}
 	if e.Type == "url_verification" {
 		return reply(http.StatusOK, e.Challenge), nil
+	}
+	if e.Event.BotID != "" || e.Event.Subtype == "bot_message" {
+		return reply(http.StatusOK, "ignored"), nil
 	}
 	// The text is "<@bot> owner/repo[@branch] request".
 	fields := strings.Fields(e.Event.Text)
@@ -212,6 +284,9 @@ func (i *ingest) accept(ctx context.Context, delivery string, r Request) (_ http
 	if !on {
 		return reply(http.StatusOK, "ignored"), nil
 	}
+	if !i.autoTriggerBudgetOK(ctx, r.SourceChannel) {
+		return reply(http.StatusOK, "daily_limit"), nil
+	}
 	first, err := i.store.Claim(ctx, delivery)
 	if err != nil {
 		return httpResponse{}, err
@@ -224,6 +299,13 @@ func (i *ingest) accept(ctx context.Context, delivery string, r Request) (_ http
 			err = errors.Join(err, i.store.Release(context.WithoutCancel(ctx), delivery))
 		}
 	}()
+	allowed, err := i.consumeAutoTriggerQuota(ctx, r.SourceChannel)
+	if err != nil {
+		return httpResponse{}, err
+	}
+	if !allowed {
+		return reply(http.StatusOK, "trigger_limit"), nil
+	}
 	if r.TaskID, err = i.store.NextID(ctx); err != nil {
 		return httpResponse{}, err
 	}

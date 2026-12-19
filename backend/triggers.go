@@ -8,7 +8,11 @@ import (
 	"strings"
 )
 
-const settingTriggers = "triggers"
+const (
+	settingTriggers = "triggers"
+	// defaultTriggerDailyLimit caps automatic runs per trigger channel per UTC day.
+	defaultTriggerDailyLimit = 20
+)
 
 // trigger is a way a task starts, as the web UI lists it. Only the ways the
 // service has are here; the others of the design are not made yet.
@@ -40,6 +44,34 @@ type triggerSettings struct {
 // settingReader is what the intake needs of the table to know a setting.
 type settingReader interface {
 	Setting(ctx context.Context, name string, out any) error
+}
+
+type settingWriter interface {
+	settingReader
+	PutSetting(ctx context.Context, name string, value any) error
+}
+
+func isAutoTrigger(channel string) bool {
+	return channel != "web"
+}
+
+// disableTrigger adds channel to setting#triggers's disabled list when s
+// supports writing settings.
+func disableTrigger(ctx context.Context, s settingReader, channel string) error {
+	w, ok := s.(settingWriter)
+	if !ok || w == nil {
+		return nil
+	}
+	var settings triggerSettings
+	if err := w.Setting(ctx, settingTriggers, &settings); err != nil {
+		return err
+	}
+	if slices.Contains(settings.Disabled, channel) {
+		return nil
+	}
+	settings.Disabled = append(settings.Disabled, channel)
+	slices.Sort(settings.Disabled)
+	return w.PutSetting(ctx, settingTriggers, settings)
 }
 
 func triggerKnown(id string) bool {
