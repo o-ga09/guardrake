@@ -152,7 +152,7 @@ resource "aws_lambda_function" "worker" {
   # raise the quota, then this and guestMemory, to give the guest more.
   memory_size                    = 3008
   timeout                        = 1800
-  reserved_concurrent_executions = var.worker_concurrency
+  reserved_concurrent_executions = var.reserve_worker_concurrency ? var.worker_concurrency : -1
   ephemeral_storage {
     size = 10240
   }

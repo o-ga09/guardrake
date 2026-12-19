@@ -46,12 +46,18 @@ variable "allowed_repos" {
 
 variable "worker_concurrency" {
   type        = number
-  description = "Tasks that run at once. Reserving concurrency needs an account quota that leaves 100 unreserved."
+  description = "Tasks that run at once. The SQS event source always holds to it."
   default     = 3
   validation {
     condition     = var.worker_concurrency >= 2
     error_message = "An SQS event source takes a concurrency of 2 or more."
   }
+}
+
+variable "reserve_worker_concurrency" {
+  type        = bool
+  description = "Also reserve worker_concurrency for the worker. Lambda keeps 10 unreserved, so it needs an account quota of 10 plus worker_concurrency or more (a new account has 10)."
+  default     = false
 }
 
 variable "model_id" {
