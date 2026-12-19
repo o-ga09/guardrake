@@ -334,6 +334,140 @@ func (s *dynamoStore) MarkDailyWarned(ctx context.Context, date string) (bool, e
 	return conditional(err)
 }
 
+func (s *dynamoStore) RecordBlockedEgress(ctx context.Context, host, taskID, repo string, count int, at time.Time) error {
+	h := normalizeHost(host)
+	if h == "" || !domainName.MatchString(h) {
+		return nil
+	}
+	if count < 1 {
+		count = 1
+	}
+	unix := at.Unix()
+	req := egressRequest{
+		PK:          "egress#" + h,
+		Host:        h,
+		Status:      egressStatusPending,
+		FirstTaskID: taskID,
+		FirstRepo:   repo,
+		LastTaskID:  taskID,
+		LastRepo:    repo,
+		Count:       count,
+		FirstSeenAt: unix,
+		LastSeenAt:  unix,
+	}
+	item, err := attributevalue.MarshalMap(req)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName:           &s.table,
+		Item:                item,
+		ConditionExpression: aws.String("attribute_not_exists(pk)"),
+	})
+	created, err := conditional(err)
+	if err != nil || created {
+		return err
+	}
+	// Existing record: reopen to pending unless it was explicitly denied by a human.
+	_, err = s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:           &s.table,
+		Key:                 key("egress#" + h),
+		UpdateExpression:    aws.String("SET #status = :pending, last_task_id = :task, last_repo = :repo, last_seen_at = :at ADD #count :n"),
+		ConditionExpression: aws.String("#status <> :denied"),
+		ExpressionAttributeNames: map[string]string{
+			"#status": "status",
+			"#count":  "count",
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":pending": str(egressStatusPending),
+			":denied":  str(egressStatusDenied),
+			":task":    str(taskID),
+			":repo":    str(repo),
+			":at":      num(unix),
+			":n":       num(int64(count)),
+		},
+	})
+	updated, err := conditional(err)
+	if err != nil || updated {
+		return err
+	}
+	// Keep status="denied" while still incrementing count and updating last seen info.
+	_, err = s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:        &s.table,
+		Key:              key("egress#" + h),
+		UpdateExpression: aws.String("SET last_task_id = :task, last_repo = :repo, last_seen_at = :at ADD #count :n"),
+		ExpressionAttributeNames: map[string]string{
+			"#count": "count",
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":task": str(taskID),
+			":repo": str(repo),
+			":at":   num(unix),
+			":n":    num(int64(count)),
+		},
+	})
+	return err
+}
+
+func (s *dynamoStore) ListEgressRequests(ctx context.Context) (reqs []egressRequest, err error) {
+	err = s.scan(ctx, "egress#", &reqs)
+	return reqs, err
+}
+
+func (s *dynamoStore) GetEgressRequest(ctx context.Context, host string) (egressRequest, bool, error) {
+	h := normalizeHost(host)
+	if h == "" {
+		return egressRequest{}, false, nil
+	}
+	out, err := s.client.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: &s.table, Key: key("egress#" + h), ConsistentRead: aws.Bool(true),
+	})
+	if err != nil || out.Item == nil {
+		return egressRequest{}, false, err
+	}
+	var r egressRequest
+	err = attributevalue.UnmarshalMap(out.Item, &r)
+	return r, err == nil, err
+}
+
+func (s *dynamoStore) PutEgressRequest(ctx context.Context, req egressRequest) error {
+	h := normalizeHost(req.Host)
+	req.PK = "egress#" + h
+	req.Host = h
+	item, err := attributevalue.MarshalMap(req)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName: &s.table,
+		Item:      item,
+	})
+	return err
+}
+
+func (s *dynamoStore) AddTaskAllowedDomain(ctx context.Context, taskID, host string) (bool, error) {
+	task, ok, err := s.Get(ctx, taskID)
+	if err != nil || !ok {
+		return false, err
+	}
+	domains := appendUniqueDomain(task.AllowedDomains, host)
+	val, err := attributevalue.Marshal(domains)
+	if err != nil {
+		return false, err
+	}
+	_, err = s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:           &s.table,
+		Key:                 key("task#" + taskID),
+		UpdateExpression:    aws.String("SET allowed_domains = :domains, updated_at = :now"),
+		ConditionExpression: aws.String("attribute_exists(pk)"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":domains": val,
+			":now":     num(time.Now().Unix()),
+		},
+	})
+	return conditional(err)
+}
+
 func (s *dynamoStore) Transition(ctx context.Context, id, from, to, reason string) (bool, error) {
 	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:                &s.table,

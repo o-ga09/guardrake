@@ -20,6 +20,7 @@ export const useClaude = () =>
 export const useIntegrations = () => useQuery({ queryKey: ["integrations"], queryFn: api.integrations });
 export const useSandbox = () => useQuery({ queryKey: ["sandbox"], queryFn: api.sandbox });
 export const useSecurity = () => useQuery({ queryKey: ["security"], queryFn: api.security });
+export const useEgressRequests = () => useQuery({ queryKey: ["egress-requests"], queryFn: api.egressRequests });
 export const useTriggers = () => useQuery({ queryKey: ["triggers"], queryFn: api.triggers });
 export const useArtifacts = () => useQuery({ queryKey: ["artifacts"], queryFn: api.artifacts });
 export const useAutofix = () => useQuery({ queryKey: ["autofix"], queryFn: api.autofix });
@@ -68,4 +69,5 @@ export const useSendClaudeCode = () => useWrite(api.sendClaudeCode);
 export const useLogoutClaude = () => useWrite(api.logoutClaude);
 export const useSaveSandbox = () => useWrite(api.saveSandbox);
 export const useSaveSecurity = () => useWrite(api.saveSecurity);
+export const useDecideEgressRequest = () => useWrite(api.decideEgressRequest);
 export const useSaveSettings = () => useWrite(api.saveSettings);

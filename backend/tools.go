@@ -42,8 +42,9 @@ type workspaceTools struct {
 	// root keeps every read in the workspace: the guest writes it, and can
 	// leave links that point anywhere.
 	root *os.Root
-	test testFunc
-	code codeFunc
+	test         testFunc
+	code         codeFunc
+	blockedHosts func() []string
 	// coded counts the calls of code.
 	coded int
 
@@ -207,6 +208,19 @@ func (w *workspaceTools) runCode(ctx context.Context, instruction string) (strin
 	answer, err := w.code(ctx, instruction)
 	// Whether it succeeded or not, the files may have changed.
 	w.tested, w.changed = false, time.Now()
+	if w.blockedHosts != nil {
+		if hosts := w.blockedHosts(); len(hosts) > 0 {
+			note := "接続を遮断した宛先: " + strings.Join(hosts, ", ") + "。許可は利用者が管理画面で決める"
+			if answer != "" {
+				answer += "\n\n" + note
+			} else {
+				answer = note
+			}
+			if err != nil {
+				err = fmt.Errorf("%w (%s)", err, note)
+			}
+		}
+	}
 	if err != nil {
 		w.fatal = err
 	}

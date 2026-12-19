@@ -1,6 +1,6 @@
 // 画面デザインのサンプル値をもとにしたモックのデータ。
 // モデル、版、メモリは docs/spec/02-architecture.md の値にしている。
-import type { Artifact, Autofix, Preferences, SandboxSettings, SecuritySettings, Task, TaskStatus, Trigger } from "../api/schemas";
+import type { Artifact, Autofix, EgressRequest, Preferences, SandboxSettings, SecuritySettings, Task, TaskStatus, Trigger } from "../api/schemas";
 
 export const model = "Vertex AI Gemini Neon";
 export const image = "go-linux v0.1.1";
@@ -51,6 +51,7 @@ export function blankTask(
     messages: [],
     notice: null,
     patchSha256: `mock-${id}`,
+    blockedHosts: [],
     sandbox: { id: `vm-${id.replace(/\D/g, "").padStart(3, "0")}`, cpuPercent: null, memoryMiB: null, memoryLimitMiB },
     ...rest,
   };
@@ -133,6 +134,7 @@ export function seedTasks(): Task[] {
         { name: "TestEntrypoint", result: "failed" },
       ],
       failure: { tests: ["TestEntrypoint"], cause: "entrypoint が参照する実行ファイルがイメージに含まれていない可能性があります。" },
+      blockedHosts: ["gist.github.com"],
       sandbox: { id: "vm-039", cpuPercent: 0, memoryMiB: 614, memoryLimitMiB },
     }),
     done(138, "DB マイグレーションの整理", "my-org/user-service", at(3, "16:40:00"), 317, 112),
@@ -165,8 +167,62 @@ export const defaultSecurity: SecuritySettings = {
   allowedPaths: ["handlers/**", "**/*_test.go"],
   deniedPaths: [".github/**"],
   webSearch: false,
-  fetchDomains: [],
+  fetchDomains: ["docs.golang.org"],
+  repoFetchDomains: {},
 };
+
+export function seedEgressRequests(): EgressRequest[] {
+  return [
+    {
+      host: "pkg.go.dev",
+      status: "pending",
+      firstTaskId: "task_142",
+      firstRepo: "my-org/user-service",
+      lastTaskId: "task_142",
+      lastRepo: "my-org/user-service",
+      count: 2,
+      firstSeenAt: at(0, "09:42:11"),
+      lastSeenAt: at(0, "09:42:15"),
+      scope: "",
+      scopeTarget: "",
+      decidedBy: "",
+      decidedAt: null,
+      riskWarning: "",
+    },
+    {
+      host: "gist.github.com",
+      status: "pending",
+      firstTaskId: "task_139",
+      firstRepo: "my-org/user-service",
+      lastTaskId: "task_139",
+      lastRepo: "my-org/user-service",
+      count: 1,
+      firstSeenAt: at(1, "11:08:50"),
+      lastSeenAt: at(1, "11:08:50"),
+      scope: "",
+      scopeTarget: "",
+      decidedBy: "",
+      decidedAt: null,
+      riskWarning: "誰でも書き込み・公開できる共有サービスまたは一時エンドポイントです。データ持ち出し経路になりうるため慎重に判断してください。",
+    },
+    {
+      host: "docs.golang.org",
+      status: "approved",
+      firstTaskId: "task_141",
+      firstRepo: "my-org/user-service",
+      lastTaskId: "task_141",
+      lastRepo: "my-org/user-service",
+      count: 3,
+      firstSeenAt: at(1, "17:02:00"),
+      lastSeenAt: at(1, "17:03:00"),
+      scope: "global",
+      scopeTarget: "",
+      decidedBy: "Dev Admin",
+      decidedAt: at(1, "17:04:00"),
+      riskWarning: "",
+    },
+  ];
+}
 
 export const defaultPreferences: Preferences = {
   language: "ja",

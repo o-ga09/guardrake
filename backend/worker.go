@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,7 +72,7 @@ type worker struct {
 	flow            flow
 	dailyTokenLimit int64
 	now             func() time.Time
-	run             func(ctx context.Context, workspace, prompt string, seed []byte, timeout time.Duration) (taskResult, error)
+	run             func(ctx context.Context, workspace, prompt string, seed []byte, timeout time.Duration, req Request) (taskResult, error)
 }
 
 // handle reports a message as failed only when the state of its task could not
@@ -168,12 +169,18 @@ func (w *worker) process(ctx context.Context, m events.SQSMessage) error {
 		out.Passed, out.Reason = false, "the artifacts could not be saved: "+err.Error()
 	}
 	w.auditBlockedEgress(save, r.TaskID, egressList)
+	w.recordBlockedEgress(save, r.TaskID, r.SourceMetadata.Repo, egressList)
 	set := map[string]any{
 		"reason":           out.Reason,
 		"duration_seconds": int(took.Seconds()),
 		"summary":          result.summary,
 		// What is approved is this patch and no other.
 		"patch_sha256": digest(result.patch),
+	}
+	if blocked := blockedHostsOf(egressList); len(blocked) > 0 {
+		set["blocked_hosts"] = blocked
+	} else {
+		set["blocked_hosts"] = nil
 	}
 	if result.usage.TotalTokens > 0 {
 		set["usage"] = result.usage
@@ -234,6 +241,45 @@ func (w *worker) auditBlockedEgress(ctx context.Context, taskID string, entries 
 	}
 }
 
+func blockedHostsOf(entries []egressEntry) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, e := range entries {
+		if e.Allowed || e.Host == "" || seen[e.Host] {
+			continue
+		}
+		seen[e.Host] = true
+		out = append(out, e.Host)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (w *worker) recordBlockedEgress(ctx context.Context, taskID, repo string, entries []egressEntry) {
+	counts := map[string]int{}
+	for _, e := range entries {
+		if e.Allowed || e.Host == "" {
+			continue
+		}
+		n := e.Count
+		if n < 1 {
+			n = 1
+		}
+		counts[e.Host] += n
+	}
+	hosts := make([]string, 0, len(counts))
+	for h := range counts {
+		hosts = append(hosts, h)
+	}
+	slices.Sort(hosts)
+	at := w.clock()
+	for _, h := range hosts {
+		if err := w.store.RecordBlockedEgress(ctx, h, taskID, repo, counts[h], at); err != nil {
+			slog.Error("record blocked egress request", "task", taskID, "host", h, "error", err)
+		}
+	}
+}
+
 func (w *worker) execute(ctx context.Context, r Request) (taskResult, error) {
 	dir, err := os.MkdirTemp("", "guardrake-workspace-")
 	if err != nil {
@@ -258,7 +304,7 @@ func (w *worker) execute(ctx context.Context, r Request) (taskResult, error) {
 			return taskResult{}, fmt.Errorf("get the patch to revise: %w", err)
 		}
 	}
-	return w.run(ctx, dir, buildWorkerPrompt(r), seed, taskTimeout(r.TimeoutMinutes))
+	return w.run(ctx, dir, buildWorkerPrompt(r), seed, taskTimeout(r.TimeoutMinutes), r)
 }
 
 var fenceEscaper = strings.NewReplacer("<<<", "< < <", ">>>", "> > >")

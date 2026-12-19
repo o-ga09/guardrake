@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { permissionSchema } from "./schemas";
+import { egressScopeSchema, permissionSchema } from "./schemas";
 
 // リクエストの形。フォームの入力チェックと API の受付の両方で使う。
 
@@ -27,3 +27,16 @@ export const messageSchema = z.object({
   permission: permissionSchema,
 });
 export type MessageRequest = z.infer<typeof messageSchema>;
+
+export const decideEgressRequestSchema = z.discriminatedUnion("decision", [
+  z.object({
+    decision: z.literal("allow"),
+    scope: egressScopeSchema,
+    taskId: z.string().optional(),
+    repo: z.string().optional(),
+  }),
+  z.object({
+    decision: z.literal("deny"),
+  }),
+]);
+export type DecideEgressRequest = z.infer<typeof decideEgressRequestSchema>;

@@ -236,7 +236,7 @@ func newLambdaWorker(cfg aws.Config) (*worker, error) {
 		flow:            &sfnFlow{client: sfn.NewFromConfig(cfg)},
 		dailyTokenLimit: dailyTokenLimit,
 		now:             time.Now,
-		run: func(ctx context.Context, workspace, prompt string, seed []byte, timeout time.Duration) (taskResult, error) {
+		run: func(ctx context.Context, workspace, prompt string, seed []byte, timeout time.Duration, req Request) (taskResult, error) {
 			// Read for each task, so that a new login is taken without a deploy.
 			token, err := claudeToken.Get(ctx)
 			if err != nil {
@@ -264,7 +264,8 @@ func newLambdaWorker(cfg aws.Config) (*worker, error) {
 				seed: seed, summary: &summary, egress: &egress, meter: meter,
 				claude: claudeConfig{
 					Dir: v["CLAUDE_DIR"], Token: token, Model: os.Getenv("CLAUDE_MODEL"),
-					WebSearch: security.WebSearch, FetchDomains: security.FetchDomains,
+					WebSearch:    security.WebSearch,
+					FetchDomains: resolveAllowedDomains(security, req.SourceMetadata.Repo, req.AllowedDomains),
 				},
 			}, &patch, logs)
 			result := taskResult{

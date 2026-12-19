@@ -65,3 +65,59 @@ func TestReadToolsStayInTheWorkspace(t *testing.T) {
 		t.Errorf("list = %v, %v", res, err)
 	}
 }
+
+func TestClaudeCodeToolAppendsBlockedEgressNotice(t *testing.T) {
+	ws := t.TempDir()
+	calls := 0
+	w, err := newWorkspaceTools(ws, nil, func(_ context.Context, _ string) (string, error) {
+		calls++
+		return "done", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+
+	blocked := [][]string{
+		{"docs.example.org", "pkg.go.dev"},
+		nil,
+	}
+	idx := 0
+	w.blockedHosts = func() []string {
+		if idx >= len(blocked) {
+			return nil
+		}
+		out := blocked[idx]
+		idx++
+		return out
+	}
+
+	var claudeTool gollem.Tool
+	for _, tl := range w.tools() {
+		if tl.Spec().Name == "claude_code" {
+			claudeTool = tl
+			break
+		}
+	}
+	if claudeTool == nil {
+		t.Fatal("claude_code tool not found")
+	}
+
+	res1, err := claudeTool.Run(context.Background(), map[string]any{"instruction": "fetch docs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ans1 := res1["answer"].(string)
+	if !strings.Contains(ans1, "接続を遮断した宛先: docs.example.org, pkg.go.dev。許可は利用者が管理画面で決める") {
+		t.Errorf("first answer missing blocked notice: %q", ans1)
+	}
+
+	res2, err := claudeTool.Run(context.Background(), map[string]any{"instruction": "edit file"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ans2 := res2["answer"].(string)
+	if ans2 != "done" {
+		t.Errorf("second answer should not append notice when nothing blocked: %q", ans2)
+	}
+}

@@ -2,7 +2,7 @@
 // 状態はブラウザのメモリ上にあり、ページを読み込み直すと元に戻る。
 import { http, HttpResponse } from "msw";
 import { z } from "zod";
-import { createTaskSchema, messageSchema } from "../api/requests";
+import { createTaskSchema, decideEgressRequestSchema, messageSchema } from "../api/requests";
 import { preferencesSchema, sandboxSettingsSchema, securitySettingsSchema } from "../api/schemas";
 import { at, image, memoryLimitMiB, model, repositories, seedArtifacts, seedAutofix, seedTriggers } from "./data";
 import { createStore, MockError, type Store } from "./store";
@@ -119,6 +119,12 @@ export function createHandlers(store: Store = createStore()) {
     http.put("*/api/security", ({ request }) =>
       respond(async () => {
         store.settings.security = securitySettingsSchema.parse(await request.json());
+      }),
+    ),
+    http.get("*/api/egress-requests", () => respond(() => store.egressRequests)),
+    http.post<{ host: string }>("*/api/egress-requests/:host", ({ params, request }) =>
+      respond(async () => {
+        store.decideEgressRequest(decodeURIComponent(params.host), decideEgressRequestSchema.parse(await request.json()));
       }),
     ),
     http.get("*/api/settings", () =>

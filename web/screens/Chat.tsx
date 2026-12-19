@@ -7,7 +7,7 @@ import { Card } from "@/components/ui/Card";
 import { ChatMessage, Prose } from "@/components/ui/ChatMessage";
 import { Composer, type ComposerHandle } from "@/components/ui/Composer";
 import { DiffView } from "@/components/ui/DiffView";
-import { Empty, ErrorMessage } from "@/components/ui/Feedback";
+import { Empty, ErrorMessage, WarningMessage } from "@/components/ui/Feedback";
 import { LogConsole } from "@/components/ui/LogConsole";
 import { Row, Stack } from "@/components/ui/layout";
 import { Code, List, Text } from "@/components/ui/Text";
@@ -91,6 +91,16 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
                 : "状態: 実行完了"
           }
         />
+        {task.blockedHosts.length > 0 && (
+          <WarningMessage
+            message={`外部ネットワークへの接続を遮断しました: ${task.blockedHosts.join("、")}。必要な場合はセキュリティガード画面で許可し、修正を依頼してください。`}
+            action={
+              <ButtonLink href="/security" small>
+                セキュリティガードを開く
+              </ButtonLink>
+            }
+          />
+        )}
       </ChatMessage>
 
       {reviewable && (

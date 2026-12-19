@@ -42,6 +42,18 @@ describe("API クライアント", () => {
     await expect(api.tasks({ q: "", repo: "a/b", page: 2 })).rejects.toThrow();
     expect(fetch.mock.calls[0][0]).toBe("/api/tasks?repo=a%2Fb&page=2");
   });
+
+  it("通信先の許可判定はホストをパスにして送る", async () => {
+    const fetch = stub(new Response(null, { status: 204 }));
+    await api.decideEgressRequest({ host: "pkg.go.dev", decision: "allow", scope: "repo", repo: "o-ga09/sample" });
+    expect(fetch.mock.calls[0][0]).toBe("/api/egress-requests/pkg.go.dev");
+    expect(fetch.mock.calls[0][1].method).toBe("POST");
+    expect(JSON.parse(fetch.mock.calls[0][1].body as string)).toEqual({
+      decision: "allow",
+      scope: "repo",
+      repo: "o-ga09/sample",
+    });
+  });
 });
 
 describe("表示の形式", () => {

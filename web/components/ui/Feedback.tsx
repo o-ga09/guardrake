@@ -25,3 +25,12 @@ export function ErrorMessage({ message, onRetry }: { message: string; onRetry?: 
     </div>
   );
 }
+
+export function WarningMessage({ message, action }: { message: string; action?: ReactNode }) {
+  return (
+    <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-warning-text bg-warning-tint px-4 py-3">
+      <p className="text-body text-warning-text">{message}</p>
+      {action}
+    </div>
+  );
+}

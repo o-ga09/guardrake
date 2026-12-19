@@ -141,6 +141,11 @@ func (a *api) route(ctx context.Context, c caller, req httpEvent, body []byte) (
 			return httpResponse{}, forbidden
 		}
 		return done, a.act(ctx, c, req.RequestContext.RequestID, parts[1], parts[2], body)
+	case method == http.MethodPost && len(parts) == 2 && parts[0] == "egress-requests":
+		if !approves {
+			return httpResponse{}, forbidden
+		}
+		return done, a.decideEgressRequest(ctx, c, parts[1], body)
 	case method == http.MethodPost && len(parts) == 2 && parts[0] == "claude":
 		// The login is of the one account the whole service works with.
 		if c.role != roleAdmin {
@@ -180,6 +185,8 @@ func (a *api) route(ctx context.Context, c caller, req httpEvent, body []byte) (
 		return a.artifacts(ctx)
 	case req.RawPath == "/autofix":
 		return a.autofix(ctx)
+	case req.RawPath == "/egress-requests":
+		return a.egressRequests(ctx)
 	}
 	return httpResponse{}, failure(http.StatusNotFound, "見つかりません")
 }
@@ -224,6 +231,13 @@ func (a *api) summary(t taskRecord) taskSummary {
 		s.Note = "破棄しました"
 	case statusExpired:
 		s.Note = "承認の期限が切れました"
+	}
+	if len(t.BlockedHosts) > 0 {
+		if s.Note != "" {
+			s.Note += " ・ 通信を遮断"
+		} else {
+			s.Note = "通信を遮断"
+		}
 	}
 	if t.DurationSeconds > 0 {
 		s.DurationSeconds = &t.DurationSeconds
@@ -552,6 +566,18 @@ func (a *api) detail(ctx context.Context, id string) (httpResponse, error) {
 	if t.Summary != "" {
 		changes = strings.Split(strings.TrimSpace(t.Summary), "\n")
 	}
+	blockedHosts := slices.Clone(t.BlockedHosts)
+	if len(blockedHosts) == 0 {
+		if rawEgress, err := a.blob(ctx, prefix+"egress.json"); err == nil && len(rawEgress) > 0 {
+			var entries []egressEntry
+			if json.Unmarshal(rawEgress, &entries) == nil {
+				blockedHosts = blockedHostsOf(entries)
+			}
+		}
+	}
+	if blockedHosts == nil {
+		blockedHosts = []string{}
+	}
 	var cpu, memory any
 
 	out := map[string]any{
@@ -559,7 +585,7 @@ func (a *api) detail(ctx context.Context, id string) (httpResponse, error) {
 		"workBranch": workBranch, "slackNotify": t.SlackNotify, "plan": []string{},
 		"logs": parseLog(log, security.MaskLogs), "changes": changes, "diffs": diffs, "files": files,
 		"tests": tests, "failure": failed, "approval": approval, "pullRequest": pr, "messages": messages,
-		"notice": notice, "patchSha256": shown,
+		"notice": notice, "patchSha256": shown, "blockedHosts": blockedHosts,
 		"sandbox": map[string]any{"id": "vm-" + t.number(), "cpuPercent": cpu, "memoryMiB": memory, "memoryLimitMiB": guestMemory >> 20},
 	}
 	summary, err := json.Marshal(a.summary(t))
@@ -855,6 +881,9 @@ func (a *api) security(ctx context.Context) (httpResponse, error) {
 	if err := a.store.Setting(ctx, settingSecurity, &settings); err != nil {
 		return httpResponse{}, err
 	}
+	if settings.RepoFetchDomains == nil {
+		settings.RepoFetchDomains = map[string][]string{}
+	}
 	entries, err := a.store.AuditLog(ctx)
 	if err != nil {
 		return httpResponse{}, err
@@ -889,7 +918,18 @@ func (a *api) save(ctx context.Context, c caller, path string, body []byte) erro
 	case "/sandbox":
 		name, value = settingSandbox, &sandboxSettings{}
 	case "/security":
-		name, value = settingSecurity, &securitySettings{}
+		sec := &securitySettings{}
+		name, value = settingSecurity, sec
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(body, &raw); err == nil {
+			if _, hasRepoDomains := raw["repoFetchDomains"]; !hasRepoDomains {
+				existing := defaultSecuritySettings()
+				if err := a.store.Setting(ctx, settingSecurity, &existing); err != nil {
+					return err
+				}
+				sec.RepoFetchDomains = existing.RepoFetchDomains
+			}
+		}
 	case "/settings":
 		name, value = settingPreferences, &preferences{}
 	default:
