@@ -179,10 +179,11 @@ func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 				}
 				return claude.Code(ctx, instruction)
 			},
-			Prompt:    o.task,
-			Workspace: o.workspace,
-			Test:      command,
-			Logger:    logger,
+			Prompt:       o.task,
+			Workspace:    o.workspace,
+			Test:         command,
+			BlockedHosts: gw.newBlockedTracker(),
+			Logger:       logger,
 		})
 		if err != nil {
 			return 0, err

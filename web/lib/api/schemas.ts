@@ -72,6 +72,8 @@ export const taskSchema = taskSummarySchema.extend({
   notice: z.string().nullable(),
   /** 表示中の差分の名前。null なら承認できない。 */
   patchSha256: z.string().nullable(),
+  /** タスク実行中に Egress Gateway が遮断した接続先ホスト。 */
+  blockedHosts: z.array(z.string()).default([]),
   sandbox: z.object({
     id: z.string(),
     cpuPercent: z.number().nullable(),
@@ -160,8 +162,34 @@ export const securitySettingsSchema = z.object({
   deniedPaths: z.array(z.string()),
   webSearch: z.boolean(),
   fetchDomains: z.array(z.string()),
+  repoFetchDomains: z.record(z.string(), z.array(z.string())).default({}),
 });
 export type SecuritySettings = z.infer<typeof securitySettingsSchema>;
+
+export const egressScopeSchema = z.enum(["task", "repo", "global"]);
+export type EgressScope = z.infer<typeof egressScopeSchema>;
+
+export const egressRequestStatusSchema = z.enum(["pending", "approved", "denied"]);
+export type EgressRequestStatus = z.infer<typeof egressRequestStatusSchema>;
+
+export const egressRequestSchema = z.object({
+  host: z.string(),
+  status: egressRequestStatusSchema,
+  firstTaskId: z.string(),
+  firstRepo: z.string(),
+  lastTaskId: z.string(),
+  lastRepo: z.string(),
+  count: z.number().int(),
+  firstSeenAt: z.string(),
+  lastSeenAt: z.string(),
+  scope: z.union([egressScopeSchema, z.literal("")]),
+  scopeTarget: z.string(),
+  decidedBy: z.string(),
+  decidedAt: z.string().nullable(),
+  riskWarning: z.string(),
+});
+export type EgressRequest = z.infer<typeof egressRequestSchema>;
+export const egressRequestsSchema = z.array(egressRequestSchema);
 
 export const securitySchema = z.object({
   settings: securitySettingsSchema,

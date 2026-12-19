@@ -28,6 +28,9 @@ type Task struct {
 	Test testFunc
 	// Code has Claude Code change the workspace.
 	Code codeFunc
+	// BlockedHosts returns hosts blocked by the Egress Gateway since the last
+	// call, so the host can notify the orchestrator in claude_code results.
+	BlockedHosts func() []string
 	// Logger receives what the agent does. It may be nil.
 	Logger *slog.Logger
 }
@@ -51,6 +54,7 @@ func Orchestrate(ctx context.Context, llm gollem.LLMClient, task Task) (Outcome,
 	if err != nil {
 		return Outcome{}, err
 	}
+	w.blockedHosts = task.BlockedHosts
 	defer w.close()
 
 	opts := []gollem.Option{

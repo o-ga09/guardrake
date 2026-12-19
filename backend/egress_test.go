@@ -70,3 +70,28 @@ func TestEgressGatewayEmptyLedgerIsSafe(t *testing.T) {
 		t.Errorf("expected empty ledger: %+v / %+v", gw.Entries(), gw.BlockedHosts())
 	}
 }
+
+func TestEgressGatewayBlockedDeltaTracker(t *testing.T) {
+	gw := newEgressGateway(nil, nil)
+	netCfg := gw.Network()
+	ctx := context.Background()
+	nextBlocked := gw.newBlockedTracker()
+
+	if got := nextBlocked(); len(got) != 0 {
+		t.Fatalf("initial delta = %v, want empty", got)
+	}
+	netCfg.Permit(ctx, linuxnet.Destination{Names: []string{"b.example.com"}})
+	netCfg.Permit(ctx, linuxnet.Destination{Names: []string{"a.example.com"}})
+	if got := nextBlocked(); !slices.Equal(got, []string{"a.example.com", "b.example.com"}) {
+		t.Fatalf("first delta = %v", got)
+	}
+	// No new blocks -> empty delta.
+	if got := nextBlocked(); len(got) != 0 {
+		t.Fatalf("second delta = %v, want empty", got)
+	}
+	// Repeat block of a.example.com appears again in the next delta.
+	netCfg.Permit(ctx, linuxnet.Destination{Names: []string{"a.example.com"}})
+	if got := nextBlocked(); !slices.Equal(got, []string{"a.example.com"}) {
+		t.Fatalf("third delta = %v", got)
+	}
+}

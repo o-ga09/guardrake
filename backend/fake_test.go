@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 )
@@ -20,16 +21,18 @@ type fakeStore struct {
 	reason   map[string]string
 	records  map[string]taskRecord
 	settings map[string][]byte
-	usage    map[string]dailyUsage
-	usageErr error
-	audit    []auditEntry
-	ids      int
+	usage          map[string]dailyUsage
+	usageErr       error
+	egressRequests map[string]egressRequest
+	audit          []auditEntry
+	ids            int
 }
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		claimed: map[string]bool{}, status: map[string]string{}, reason: map[string]string{},
 		records: map[string]taskRecord{}, settings: map[string][]byte{}, usage: map[string]dailyUsage{},
+		egressRequests: map[string]egressRequest{},
 	}
 }
 
@@ -180,6 +183,84 @@ func (s *fakeStore) MarkDailyWarned(_ context.Context, date string) (bool, error
 	d.PK = "usage#" + date
 	d.Warned80 = true
 	s.usage[date] = d
+	return true, nil
+}
+
+func (s *fakeStore) RecordBlockedEgress(_ context.Context, host, taskID, repo string, count int, at time.Time) error {
+	h := normalizeHost(host)
+	if h == "" || !domainName.MatchString(h) {
+		return nil
+	}
+	if count < 1 {
+		count = 1
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	unix := at.Unix()
+	cur, exists := s.egressRequests[h]
+	if !exists {
+		s.egressRequests[h] = egressRequest{
+			PK:          "egress#" + h,
+			Host:        h,
+			Status:      egressStatusPending,
+			FirstTaskID: taskID,
+			FirstRepo:   repo,
+			LastTaskID:  taskID,
+			LastRepo:    repo,
+			Count:       count,
+			FirstSeenAt: unix,
+			LastSeenAt:  unix,
+		}
+		return nil
+	}
+	if cur.Status != egressStatusDenied {
+		cur.Status = egressStatusPending
+	}
+	cur.LastTaskID = taskID
+	cur.LastRepo = repo
+	cur.LastSeenAt = unix
+	cur.Count += count
+	s.egressRequests[h] = cur
+	return nil
+}
+
+func (s *fakeStore) ListEgressRequests(context.Context) ([]egressRequest, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]egressRequest, 0, len(s.egressRequests))
+	for _, r := range s.egressRequests {
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func (s *fakeStore) GetEgressRequest(_ context.Context, host string) (egressRequest, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.egressRequests[normalizeHost(host)]
+	return r, ok, nil
+}
+
+func (s *fakeStore) PutEgressRequest(_ context.Context, req egressRequest) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := normalizeHost(req.Host)
+	req.PK = "egress#" + h
+	req.Host = h
+	s.egressRequests[h] = req
+	return nil
+}
+
+func (s *fakeStore) AddTaskAllowedDomain(_ context.Context, taskID, host string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.records[taskID]
+	if !ok {
+		return false, nil
+	}
+	cur.AllowedDomains = appendUniqueDomain(cur.AllowedDomains, host)
+	cur.UpdatedAt = testNow.Unix()
+	s.records[taskID] = cur
 	return true, nil
 }
 

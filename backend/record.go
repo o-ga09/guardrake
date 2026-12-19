@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"time"
 )
@@ -49,6 +50,8 @@ type taskRecord struct {
 	AutofixStatus    string        `dynamodbav:"autofix_status,omitempty"`
 	AutofixStartedAt int64         `dynamodbav:"autofix_started_at,omitempty"`
 	Usage            *taskUsage    `dynamodbav:"usage,omitempty"`
+	AllowedDomains   []string      `dynamodbav:"allowed_domains,omitempty"`
+	BlockedHosts     []string      `dynamodbav:"blocked_hosts,omitempty"`
 }
 
 // taskMessage is a later instruction of the user or an Auto-fix trigger note.
@@ -106,6 +109,7 @@ func (t taskRecord) request() Request {
 		TaskID: t.id(), SourceChannel: t.SourceChannel, Status: "pending", UserPrompt: prompt,
 		SourceMetadata: SourceMetadata{Repo: t.Repo, Branch: t.Branch, IssueNumber: t.IssueNumber, SlackThreadTS: t.SlackThreadTS},
 		TimeoutMinutes: t.TimeoutMinutes, AddTests: t.AddTests, AutofixInput: autofixInput,
+		AllowedDomains: slices.Clone(t.AllowedDomains),
 	}
 }
 
@@ -127,4 +131,8 @@ type appStore interface {
 	Setting(ctx context.Context, name string, out any) error
 	PutSetting(ctx context.Context, name string, value any) error
 	AuditLog(ctx context.Context) ([]auditEntry, error)
+	ListEgressRequests(ctx context.Context) ([]egressRequest, error)
+	GetEgressRequest(ctx context.Context, host string) (egressRequest, bool, error)
+	PutEgressRequest(ctx context.Context, req egressRequest) error
+	AddTaskAllowedDomain(ctx context.Context, taskID, host string) (bool, error)
 }

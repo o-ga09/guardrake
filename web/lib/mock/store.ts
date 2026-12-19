@@ -1,7 +1,7 @@
 // モックの API(handlers.ts)が持つ状態。
-import type { CreateTaskRequest, MessageRequest } from "../api/requests";
-import type { ClaudeAccount, Security, Task, TaskList, TaskStatus } from "../api/schemas";
-import { at, blankTask, defaultPreferences, defaultSandbox, defaultSecurity, repositories, seedTasks } from "./data";
+import type { CreateTaskRequest, DecideEgressRequest, MessageRequest } from "../api/requests";
+import type { ClaudeAccount, EgressRequest, Security, Task, TaskList, TaskStatus } from "../api/schemas";
+import { at, blankTask, defaultPreferences, defaultSandbox, defaultSecurity, repositories, seedEgressRequests, seedTasks } from "./data";
 
 export class MockError extends Error {
   constructor(
@@ -27,9 +27,14 @@ export function createStore(now: () => number = Date.now) {
   ];
   const settings = {
     sandbox: { ...defaultSandbox },
-    security: { ...defaultSecurity },
+    security: {
+      ...defaultSecurity,
+      fetchDomains: [...defaultSecurity.fetchDomains],
+      repoFetchDomains: { ...defaultSecurity.repoFetchDomains },
+    },
     preferences: { ...defaultPreferences },
   };
+  const egressRequests: EgressRequest[] = seedEgressRequests();
 
   const iso = () => new Date(now()).toISOString();
   const record = (action: string, target: string) =>
@@ -99,6 +104,7 @@ export function createStore(now: () => number = Date.now) {
   return {
     settings,
     audit,
+    egressRequests,
     find,
     stats,
 
@@ -209,6 +215,43 @@ export function createStore(now: () => number = Date.now) {
       task.messages.push({ text: message.text, at: iso() });
       restart(task);
       record("修正を依頼", `#${id.slice(5)}`);
+    },
+
+    decideEgressRequest(host: string, body: DecideEgressRequest) {
+      const req = egressRequests.find((r) => r.host === host.toLowerCase());
+      if (!req) throw new MockError(404, "申請が見つかりません");
+      req.decidedBy = "Dev Admin";
+      req.decidedAt = iso();
+      if (body.decision === "deny") {
+        req.status = "denied";
+        req.scope = "";
+        req.scopeTarget = "";
+        record("通信先を拒否", req.host);
+        return;
+      }
+      req.status = "approved";
+      req.scope = body.scope;
+      if (body.scope === "global") {
+        req.scopeTarget = "";
+        if (!settings.security.fetchDomains.includes(req.host)) {
+          settings.security.fetchDomains = [...settings.security.fetchDomains, req.host];
+        }
+        record("通信先を許可", `${req.host} (すべて)`);
+      } else if (body.scope === "repo") {
+        const repo = body.repo || req.lastRepo || req.firstRepo;
+        if (!repositories.some((r) => r.name === repo)) throw new MockError(400, "対象外のリポジトリです");
+        req.scopeTarget = repo;
+        const current = settings.security.repoFetchDomains[repo] ?? [];
+        if (!current.includes(req.host)) {
+          settings.security.repoFetchDomains = { ...settings.security.repoFetchDomains, [repo]: [...current, req.host] };
+        }
+        record("通信先を許可", `${req.host} (リポジトリ: ${repo})`);
+      } else {
+        const taskId = body.taskId || req.lastTaskId || req.firstTaskId;
+        find(taskId);
+        req.scopeTarget = taskId;
+        record("通信先を許可", `${req.host} (タスク #${taskId.replace(/^task_/, "")})`);
+      }
     },
   };
 }

@@ -174,6 +174,18 @@ func (l *egressLedger) blockedHosts() []string {
 	return out
 }
 
+func (l *egressLedger) blockedCounts() map[string]int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := map[string]int{}
+	for k, n := range l.counts {
+		if !k.allowed {
+			out[k.host] += n
+		}
+	}
+	return out
+}
+
 // egressGateway controls and records every outbound network lookup and
 // connection made by a go-linux guest.
 type egressGateway struct {
@@ -196,6 +208,24 @@ func newEgressGateway(groups ...[]string) *egressGateway {
 
 func (g *egressGateway) Entries() []egressEntry { return g.ledger.entries() }
 func (g *egressGateway) BlockedHosts() []string { return g.ledger.blockedHosts() }
+
+// newBlockedTracker returns a closure that yields hosts whose blocked count
+// increased since the previous call, sorted lexicographically.
+func (g *egressGateway) newBlockedTracker() func() []string {
+	prev := g.ledger.blockedCounts()
+	return func() []string {
+		cur := g.ledger.blockedCounts()
+		var delta []string
+		for host, n := range cur {
+			if n > prev[host] {
+				delta = append(delta, host)
+			}
+		}
+		prev = cur
+		slices.Sort(delta)
+		return delta
+	}
+}
 
 func (g *egressGateway) Network() linux.NetworkConfig {
 	return linux.NetworkConfig{

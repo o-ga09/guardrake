@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { accessToken } from "../auth";
 import { loadConfig } from "../config";
-import type { CreateTaskRequest, MessageRequest } from "./requests";
+import type { CreateTaskRequest, DecideEgressRequest, MessageRequest } from "./requests";
 import {
   artifactsSchema,
   autofixListSchema,
   claudeAccountSchema,
   dashboardSchema,
+  egressRequestsSchema,
   integrationsSchema,
   sandboxSchema,
   securitySchema,
@@ -85,6 +86,9 @@ export const api = {
   integrations: () => get(integrationsSchema, "/integrations"),
   security: () => get(securitySchema, "/security"),
   saveSecurity: async (settings: SecuritySettings) => void (await send("/security", "PUT", settings)),
+  egressRequests: () => get(egressRequestsSchema, "/egress-requests"),
+  decideEgressRequest: async ({ host, ...body }: { host: string } & DecideEgressRequest) =>
+    void (await send(`/egress-requests/${id(host)}`, "POST", body)),
   triggers: () => get(triggersSchema, "/triggers"),
   setTrigger: async ({ triggerId, enabled }: { triggerId: string; enabled: boolean }) =>
     void (await send(`/triggers/${id(triggerId)}`, "PUT", { enabled })),

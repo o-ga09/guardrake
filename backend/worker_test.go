@@ -57,7 +57,7 @@ func newWorker(t *testing.T, result taskResult, err error) (*worker, *fakeStore,
 		store: store,
 		blobs: blobs,
 		flow:  fl,
-		run: func(_ context.Context, workspace, _ string, _ []byte, _ time.Duration) (taskResult, error) {
+		run: func(_ context.Context, workspace, _ string, _ []byte, _ time.Duration, _ Request) (taskResult, error) {
 			if _, statErr := os.Stat(filepath.Join(workspace, "go.mod")); statErr != nil {
 				t.Errorf("workspace: %v", statErr)
 			}
@@ -196,7 +196,7 @@ func TestExtractStaysInTheDirectory(t *testing.T) {
 func TestWorkerStopsATaskBeforeTheFunctionDoes(t *testing.T) {
 	w, _, _, _ := newWorker(t, taskResult{}, nil)
 	var got time.Time
-	w.run = func(ctx context.Context, _, _ string, _ []byte, _ time.Duration) (taskResult, error) {
+	w.run = func(ctx context.Context, _, _ string, _ []byte, _ time.Duration, _ Request) (taskResult, error) {
 		got, _ = ctx.Deadline()
 		return taskResult{}, nil
 	}
@@ -217,7 +217,7 @@ func TestWorkerAutofixPromptIsolatesUntrustedDataAndSkipsSeed(t *testing.T) {
 
 	var gotPrompt string
 	var gotSeed []byte
-	w.run = func(_ context.Context, _, prompt string, seed []byte, _ time.Duration) (taskResult, error) {
+	w.run = func(_ context.Context, _, prompt string, seed []byte, _ time.Duration, _ Request) (taskResult, error) {
 		gotPrompt, gotSeed = prompt, seed
 		return taskResult{patch: []byte("diff"), log: []byte("ok"), passed: true}, nil
 	}
@@ -306,6 +306,41 @@ func TestWorkerSavesEgressJSONAndAuditsBlockedHosts(t *testing.T) {
 	}
 }
 
+func TestWorkerSavesEgressRequestsAndTaskBlockedHosts(t *testing.T) {
+	entries := []egressEntry{
+		{Host: "api.anthropic.com", Port: 443, Allowed: true, Count: 2},
+		{Host: "pkg.go.dev", Port: 0, Allowed: false, Count: 2},
+		{Host: "pkg.go.dev", Port: 443, Allowed: false, Count: 1},
+		{Host: "169.254.169.254", Port: 80, Allowed: false, Count: 1},
+	}
+	w, store, _, _ := newWorker(t, taskResult{patch: []byte("diff"), log: []byte("ok"), passed: true, egress: entries}, nil)
+	w.now = func() time.Time { return testNow }
+	req := Request{
+		TaskID:         "task_1",
+		UserPrompt:     "x",
+		SourceMetadata: SourceMetadata{Repo: "o-ga09/sample", Branch: "main"},
+	}
+	work(t, w, message(t, req, "tok-req"))
+
+	// Domain name is stored as a pending egress request with aggregated count (2 + 1 = 3).
+	er, ok, err := store.GetEgressRequest(context.Background(), "pkg.go.dev")
+	if err != nil || !ok {
+		t.Fatalf("missing egress request: ok=%v err=%v", ok, err)
+	}
+	if er.Status != egressStatusPending || er.FirstTaskID != "task_1" || er.FirstRepo != "o-ga09/sample" || er.Count != 3 {
+		t.Errorf("egress request = %+v", er)
+	}
+	// Direct IP is audited, but not saved as an approvable egress request.
+	if _, ok, _ := store.GetEgressRequest(context.Background(), "169.254.169.254"); ok {
+		t.Error("direct IP must not create an egress request")
+	}
+	// Task record retains blocked hosts for Web UI notification.
+	rec := store.records["task_1"]
+	if len(rec.BlockedHosts) != 2 || rec.BlockedHosts[0] != "169.254.169.254" || rec.BlockedHosts[1] != "pkg.go.dev" {
+		t.Errorf("task BlockedHosts = %v", rec.BlockedHosts)
+	}
+}
+
 func TestWorkerRecordsUsageWarnsAt80PercentAndHandlesLimits(t *testing.T) {
 	today := testNow.UTC().Format("2006-01-02")
 
@@ -348,7 +383,7 @@ func TestWorkerRecordsUsageWarnsAt80PercentAndHandlesLimits(t *testing.T) {
 		w, store, _, fl := newWorker(t, taskResult{patch: []byte("diff"), passed: true}, nil)
 		w.dailyTokenLimit = 1000
 		w.now = func() time.Time { return testNow }
-		w.run = func(context.Context, string, string, []byte, time.Duration) (taskResult, error) {
+		w.run = func(context.Context, string, string, []byte, time.Duration, Request) (taskResult, error) {
 			ran = true
 			return taskResult{}, nil
 		}
@@ -367,7 +402,7 @@ func TestWorkerRecordsUsageWarnsAt80PercentAndHandlesLimits(t *testing.T) {
 		w, store, _, fl := newWorker(t, taskResult{}, nil)
 		w.dailyTokenLimit = 1000
 		w.now = func() time.Time { return testNow }
-		w.run = func(context.Context, string, string, []byte, time.Duration) (taskResult, error) {
+		w.run = func(context.Context, string, string, []byte, time.Duration, Request) (taskResult, error) {
 			ran = true
 			return taskResult{}, nil
 		}

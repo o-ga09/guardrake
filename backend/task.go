@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"time"
 )
 
 // The states of a task, as docs/spec/03-backend.md names them.
@@ -103,6 +104,8 @@ type Request struct {
 	Autofix bool `json:"autofix,omitempty"`
 	// AutofixInput holds untrusted CI logs or review comments for Auto-fix.
 	AutofixInput string `json:"autofix_input,omitempty"`
+	// AllowedDomains are hosts approved specifically for this task (applied on retry/revise).
+	AllowedDomains []string `json:"allowed_domains,omitempty"`
 }
 
 // flowInput is the input of a state machine execution.
@@ -142,6 +145,7 @@ type taskStore interface {
 	DailyUsage(ctx context.Context, date string) (dailyUsage, error)
 	AddDailyUsage(ctx context.Context, date string, u taskUsage) (dailyUsage, error)
 	MarkDailyWarned(ctx context.Context, date string) (bool, error)
+	RecordBlockedEgress(ctx context.Context, host, taskID, repo string, count int, at time.Time) error
 }
 
 // flow drives tasks through the Step Functions state machine.
