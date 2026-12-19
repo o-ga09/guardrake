@@ -141,7 +141,9 @@ func newLambdaIngest(cfg aws.Config) (*ingest, error) {
 			cache.Store(source, value)
 			return value, nil
 		},
-		now: time.Now,
+		now:               time.Now,
+		triggerDailyLimit: defaultTriggerDailyLimit,
+		dailyTokenLimit:   envInt64("DAILY_TOKEN_LIMIT", defaultDailyTokenLimit),
 	}, nil
 }
 

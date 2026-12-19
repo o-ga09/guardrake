@@ -146,6 +146,7 @@ type taskStore interface {
 	AddDailyUsage(ctx context.Context, date string, u taskUsage) (dailyUsage, error)
 	MarkDailyWarned(ctx context.Context, date string) (bool, error)
 	RecordBlockedEgress(ctx context.Context, host, taskID, repo string, count int, at time.Time) error
+	IncrementTriggerRun(ctx context.Context, channel, date string) (int, error)
 }
 
 // flow drives tasks through the Step Functions state machine.

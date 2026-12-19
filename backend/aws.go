@@ -468,6 +468,27 @@ func (s *dynamoStore) AddTaskAllowedDomain(ctx context.Context, taskID, host str
 	return conditional(err)
 }
 
+func (s *dynamoStore) IncrementTriggerRun(ctx context.Context, channel, date string) (int, error) {
+	out, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:        &s.table,
+		Key:              key("trigger_run#" + channel + "#" + date),
+		UpdateExpression: aws.String("ADD run_count :one SET expires_at = :ttl"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":one": num(1),
+			":ttl": num(time.Now().Add(auditTTL).Unix()),
+		},
+		ReturnValues: types.ReturnValueAllNew,
+	})
+	if err != nil {
+		return 0, err
+	}
+	n, ok := out.Attributes["run_count"].(*types.AttributeValueMemberN)
+	if !ok {
+		return 0, errors.New("trigger run_count is not a number")
+	}
+	return strconv.Atoi(n.Value)
+}
+
 func (s *dynamoStore) Transition(ctx context.Context, id, from, to, reason string) (bool, error) {
 	_, err := s.client.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:                &s.table,

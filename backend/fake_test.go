@@ -24,6 +24,7 @@ type fakeStore struct {
 	usage          map[string]dailyUsage
 	usageErr       error
 	egressRequests map[string]egressRequest
+	triggerRuns    map[string]int
 	audit          []auditEntry
 	ids            int
 }
@@ -32,7 +33,7 @@ func newFakeStore() *fakeStore {
 	return &fakeStore{
 		claimed: map[string]bool{}, status: map[string]string{}, reason: map[string]string{},
 		records: map[string]taskRecord{}, settings: map[string][]byte{}, usage: map[string]dailyUsage{},
-		egressRequests: map[string]egressRequest{},
+		egressRequests: map[string]egressRequest{}, triggerRuns: map[string]int{},
 	}
 }
 
@@ -262,6 +263,14 @@ func (s *fakeStore) AddTaskAllowedDomain(_ context.Context, taskID, host string)
 	cur.UpdatedAt = testNow.Unix()
 	s.records[taskID] = cur
 	return true, nil
+}
+
+func (s *fakeStore) IncrementTriggerRun(_ context.Context, channel, date string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := channel + "#" + date
+	s.triggerRuns[k]++
+	return s.triggerRuns[k], nil
 }
 
 func (s *fakeStore) Claim(_ context.Context, delivery string) (bool, error) {

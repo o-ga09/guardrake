@@ -226,6 +226,9 @@ func (i *ingest) githubAutofix(ctx context.Context, event, deliveryID string, bo
 	if !on {
 		return reply(http.StatusOK, "ignored"), nil
 	}
+	if !i.autoTriggerBudgetOK(ctx, "github") {
+		return reply(http.StatusOK, "daily_limit"), nil
+	}
 	if ev.kind == "review" {
 		if isBotUser(ev.reviewerType, ev.reviewer) || !slices.Contains(autofixTrusted, ev.authorAssociation) {
 			return reply(http.StatusOK, "ignored"), nil
@@ -272,6 +275,14 @@ func (i *ingest) githubAutofix(ctx context.Context, event, deliveryID string, bo
 			return httpResponse{}, err
 		}
 		return reply(http.StatusOK, "limit_reached"), nil
+	}
+
+	allowed, err := i.consumeAutoTriggerQuota(ctx, "github")
+	if err != nil {
+		return httpResponse{}, err
+	}
+	if !allowed {
+		return reply(http.StatusOK, "trigger_limit"), nil
 	}
 
 	if i.host == nil || i.blobs == nil {
