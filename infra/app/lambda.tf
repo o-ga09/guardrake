@@ -148,8 +148,9 @@ resource "aws_lambda_function" "worker" {
   package_type  = "Image"
   image_uri     = data.aws_ecr_image.backend.image_uri
   architectures = ["arm64"]
-  # The guest takes 4095 MiB of it.
-  memory_size                    = 10240
+  # The guest takes 2048 MiB of it. 3008 MB is the most a new account may set;
+  # raise the quota, then this and guestMemory, to give the guest more.
+  memory_size                    = 3008
   timeout                        = 1800
   reserved_concurrent_executions = var.worker_concurrency
   ephemeral_storage {
@@ -370,8 +371,8 @@ resource "aws_lambda_function" "login" {
   package_type  = "Image"
   image_uri     = data.aws_ecr_image.backend.image_uri
   architectures = ["arm64"]
-  # The guest takes 2 GiB of it.
-  memory_size = 4096
+  # The guest takes 2 GiB of it. 3008 MB is the most a new account may set.
+  memory_size = 3008
   timeout     = 720
   environment {
     variables = {

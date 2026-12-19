@@ -15,9 +15,10 @@ import (
 )
 
 const (
-	// guestMemory is the largest RAM go-linux boots with: its memory has a
-	// 32-bit address space, and 4 GiB itself is refused.
-	guestMemory = 4095 << 20
+	// guestMemory is the RAM of the guest. It must fit in the memory of the
+	// worker function (3008 MB) with the host process. go-linux boots with 4095
+	// MiB at most: its memory has a 32-bit address space, and 4 GiB is refused.
+	guestMemory = 2048 << 20
 	// guestUser is who the untrusted commands run as. The mounted workspace
 	// shows as owned by it.
 	guestUser = "1000:1000"
