@@ -55,4 +55,4 @@
 - 文字と背景のコントラストは 4.5:1 以上。フォーカスは 2px の実線。
 - 画面の言語は日本語、丁寧体。ボタンは動詞で終える。絵文字は使わない。
 - `success` の塗りボタンは承認にだけ使う。
-- コンポーネント: Icon、Button、StatusBadge、Card、StatCard、Tabs、NavItem、ChatMessage、LogConsole、DiffView、IntegrationRow、FileChangeRow、Composer、ApprovalBar
+- コンポーネント: Icon、Button、StatusBadge、Card、StatCard、Tabs、NavItem、ChatMessage、ProgressList、DiffView、IntegrationRow、FileChangeRow、Composer、ApprovalBar

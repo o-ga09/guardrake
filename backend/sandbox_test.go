@@ -39,10 +39,10 @@ func TestSandbox(t *testing.T) {
 	}
 	t.Cleanup(func() { image.Close() })
 
-	ws, modCache := t.TempDir(), t.TempDir()
+	ws := t.TempDir()
 	writeFile(t, ws, "a.txt", "before\n")
 	t.Setenv("GUARDRAKE_HOST_SECRET", "TOPSECRET")
-	s, err := StartSandbox(ctx, SandboxConfig{Image: image, Workspace: ws, ModCache: modCache})
+	s, err := StartSandbox(ctx, SandboxConfig{Image: image, Workspace: ws})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestSandbox(t *testing.T) {
 		}
 	})
 	t.Run("only the workspace and /tmp are writable", func(t *testing.T) {
-		for _, path := range []string{"/x", "/etc/x", "/usr/local/go/x", guestModCache + "/x"} {
+		for _, path := range []string{"/x", "/etc/x", "/usr/local/go/x", "/gomodcache/x"} {
 			if res := sh(t, "touch "+path); res.ExitCode == 0 {
 				t.Errorf("wrote %s", path)
 			}

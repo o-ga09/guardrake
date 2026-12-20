@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
 	"slices"
 	"time"
 
@@ -24,20 +22,21 @@ const (
 	guestUser = "1000:1000"
 
 	guestWorkspace = "/workspace"
-	guestModCache  = "/gomodcache"
 
 	// outputLimit bounds what is kept of each of a command's streams.
 	outputLimit = 1 << 20
 )
 
-// guestEnv keeps everything a build writes in /tmp, and the Go command off the
-// network.
+// guestEnv keeps everything a build writes in /tmp. The Go command takes modules
+// from the module proxy, which the guest reaches only when its Network allows
+// goModuleHosts.
 var guestEnv = []string{
 	"HOME=/tmp",
 	"GOPATH=/tmp/gopath",
 	"GOCACHE=/tmp/gocache",
-	"GOMODCACHE=" + guestModCache,
-	"GOPROXY=off",
+	"GOMODCACHE=/tmp/gomodcache",
+	"GOFLAGS=-modcacherw",
+	"GOPROXY=https://proxy.golang.org",
 	"GOTOOLCHAIN=local",
 	"CGO_ENABLED=0",
 }
@@ -58,9 +57,6 @@ type SandboxConfig struct {
 	Image linux.Image
 	// Workspace is the host directory the guest reads and writes.
 	Workspace string
-	// ModCache is the host's Go module cache, mounted read-only. It may be
-	// empty for a workspace without dependencies.
-	ModCache string
 	// JIT compiles the guest's hot code to native code of the host.
 	JIT bool
 	// ReadOnly are further directories of the host the guest may read.
@@ -120,12 +116,6 @@ func StartSandbox(ctx context.Context, cfg SandboxConfig) (_ *Sandbox, err error
 	if err := mount(cfg.Workspace, guestWorkspace, false); err != nil {
 		return nil, err
 	}
-	if cfg.ModCache != "" {
-		if err := mount(cfg.ModCache, guestModCache, true); err != nil {
-			return nil, err
-		}
-	}
-
 	for _, m := range cfg.ReadOnly {
 		if err := mount(m.host, m.guest, true); err != nil {
 			return nil, err
@@ -213,29 +203,6 @@ func (s *Sandbox) Close() error {
 		errs = append(errs, s.baseline.close())
 	}
 	return errors.Join(errs...)
-}
-
-// DownloadModules fills modCache with the dependencies of the module in
-// workspace. It runs on the host, so it takes modules from the module proxy
-// only: fetching from a repository would run version control tools on what the
-// workspace names.
-func DownloadModules(ctx context.Context, workspace, modCache string) error {
-	cmd := exec.CommandContext(ctx, "go", "mod", "download")
-	cmd.Dir = workspace
-	cmd.Env = append(os.Environ(),
-		"GOMODCACHE="+modCache,
-		"GOPROXY=https://proxy.golang.org",
-		"GOPRIVATE=",
-		"GONOPROXY=",
-		"GONOSUMDB=",
-		"GOFLAGS=-modcacherw",
-		"GOTOOLCHAIN=local",
-		"GOWORK=off",
-	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("go mod download: %w: %s", err, out)
-	}
-	return nil
 }
 
 // tailBuffer keeps the last limit bytes written to it: the end of a log is

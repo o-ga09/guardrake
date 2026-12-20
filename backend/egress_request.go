@@ -186,6 +186,7 @@ func resolveAllowedDomains(sec securitySettings, repo string, taskDomains []stri
 			out = append(out, h)
 		}
 	}
+	add(goModuleHosts)
 	add(sec.FetchDomains)
 	if repo != "" && sec.RepoFetchDomains != nil {
 		add(sec.RepoFetchDomains[repo])

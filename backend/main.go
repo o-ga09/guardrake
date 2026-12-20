@@ -99,21 +99,13 @@ type options struct {
 // run writes what happens to logs and the patch to patch, and returns the exit
 // code: that of the command, or of the last test of the task.
 func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
-	modCache, err := os.MkdirTemp("", "guardrake-mod-")
-	if err != nil {
-		return 0, err
-	}
-	defer os.RemoveAll(modCache)
-	if err := DownloadModules(ctx, o.workspace, modCache); err != nil {
-		return 0, err
-	}
 	image, err := oci.Pull(ctx, o.image, oci.Options{})
 	if err != nil {
 		return 0, fmt.Errorf("pull %s: %w", o.image, err)
 	}
 	defer image.Close()
 
-	config := SandboxConfig{Image: image, Workspace: o.workspace, ModCache: modCache, JIT: o.jit}
+	config := SandboxConfig{Image: image, Workspace: o.workspace, JIT: o.jit, Network: newEgressGateway(nil, goModuleHosts).Network()}
 	sandbox, err := StartSandbox(ctx, config)
 	if err != nil {
 		return 0, err

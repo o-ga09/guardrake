@@ -37,6 +37,11 @@ type egressPolicy struct {
 	inProcess map[string]uint16
 }
 
+// goModuleHosts are the hosts every task may reach so that the Go command can
+// fetch modules and verify them. They are allowed without being listed in the
+// settings.
+var goModuleHosts = []string{"proxy.golang.org", "sum.golang.org", "storage.googleapis.com"}
+
 func normalizeHost(host string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 }
