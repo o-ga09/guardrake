@@ -260,18 +260,16 @@ export function seedAutofix(): Autofix[] {
 function progressSteps(status: TaskStatus): ProgressStep[] {
   const labels = ["作業環境を準備する", "依頼を実行する", "変更内容の承認を待つ", "Pull Request を作成する"];
   const current: Partial<Record<TaskStatus, number>> = {
-    queued: 0,
-    running: 1,
-    testing: 1,
     awaiting_approval: 2,
     approved: 3,
     completed: 4,
-    failed: 1,
     discarded: 2,
     expired: 2,
   };
-  const at = current[status] ?? 0;
-  const stopped = status === "failed" || status === "discarded" || status === "expired";
+  const at = current[status];
+  // 差分のない状態(実行中、失敗)には出さない。バックエンドの progressSteps と同じ。
+  if (at === undefined) return [];
+  const stopped = status === "discarded" || status === "expired";
   return labels.map((label, i) => ({
     label,
     state: i < at ? "done" : i === at && stopped ? "failed" : i === at && at < labels.length ? "active" : "pending",

@@ -1,7 +1,7 @@
 package main
 
-// progressStep is one item of the checklist the chat screen shows while a task
-// runs. State is one of done, active, pending and failed.
+// progressStep is one item of the checklist the chat screen shows for a task
+// that has a patch to approve. State is one of done, active, pending and failed.
 type progressStep struct {
 	Label string `json:"label"`
 	State string `json:"state"`
@@ -15,7 +15,7 @@ const (
 	stageDone
 )
 
-// progressLabels are the stages a task goes through, in order.
+// progressLabels are the stages from the request to the pull request.
 var progressLabels = []string{
 	"作業環境を準備する",
 	"依頼を実行する",
@@ -24,35 +24,27 @@ var progressLabels = []string{
 }
 
 // progressSteps is derived from what the task records, so the stages need no
-// storage of their own. A completed task that left no patch was an answer, such
-// as to a question, and has no steps to show. A failed task shows its failure on
-// the stage that was reached: the run when it left a log, and the setup
-// otherwise.
-func progressSteps(status string, hasLog, hasPatch bool) []progressStep {
-	current := stageSetup
+// storage of their own. A task without a patch, such as a chat or a task still
+// running, has no steps: its reply is the message. A task with a patch shows
+// how far its approval and pull request have come.
+func progressSteps(status string, hasPatch bool) []progressStep {
+	if !hasPatch {
+		return []progressStep{}
+	}
+	current := stageDone
 	failed := false
 	switch status {
-	case statusQueued:
-		current = stageSetup
-	case statusRunning:
-		current = stageRun
 	case statusAwaitingApproval:
 		current = stageApproval
 	case statusApproved:
 		current = stagePullRequest
 	case statusCompleted:
 		current = stageDone
-		if !hasPatch {
-			return []progressStep{}
-		}
-	case statusFailed:
-		failed = true
-		if hasLog {
-			current = stageRun
-		}
 	case statusDiscarded, statusExpired:
 		// The approval was not given: what came before it is done.
 		current, failed = stageApproval, true
+	default:
+		return []progressStep{}
 	}
 	steps := make([]progressStep, len(progressLabels))
 	for i, label := range progressLabels {

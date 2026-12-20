@@ -9,6 +9,7 @@ import { Composer, type ComposerHandle } from "@/components/ui/Composer";
 import { DiffView } from "@/components/ui/DiffView";
 import { Empty, ErrorMessage, WarningMessage } from "@/components/ui/Feedback";
 import { ProgressList } from "@/components/ui/ProgressList";
+import { Thinking } from "@/components/ui/Thinking";
 import { Row, Stack } from "@/components/ui/layout";
 import { List, Text } from "@/components/ui/Text";
 import { useSendMessage, useSession, useTask } from "@/lib/api/hooks";
@@ -53,6 +54,7 @@ export function Chat({ taskId }: { taskId: string }) {
 function Conversation({ task, session, onRevise }: { task: Task; session?: Session; onRevise: () => void }) {
   const timezone = useTimezone();
   const time = (iso: string) => clock(iso, timezone);
+  const active = task.status === "queued" || task.status === "running" || task.status === "testing";
   const reviewable =
     task.status === "awaiting_approval" || task.status === "approved" || (task.status === "completed" && task.diffs.length > 0);
 
@@ -67,14 +69,15 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
         </ChatMessage>
       ))}
 
+      {active && (
+        <ChatMessage role="agent">
+          <Thinking />
+        </ChatMessage>
+      )}
+
       {(task.steps.length > 0 || task.blockedHosts.length > 0) && (
       <ChatMessage role="agent">
-        {task.steps.length > 0 && (
-          <>
-            <Text block>了解しました。</Text>
-            <ProgressList steps={task.steps} />
-          </>
-        )}
+        {task.steps.length > 0 && <ProgressList steps={task.steps} />}
         {task.blockedHosts.length > 0 && (
           <WarningMessage
             message={`外部ネットワークへの接続を遮断しました: ${task.blockedHosts.join("、")}。必要な場合はセキュリティガード画面で許可し、修正を依頼してください。`}
