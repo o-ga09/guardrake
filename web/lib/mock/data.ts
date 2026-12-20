@@ -1,6 +1,6 @@
 // 画面デザインのサンプル値をもとにしたモックのデータ。
 // モデル、版、メモリは docs/spec/02-architecture.md の値にしている。
-import type { Artifact, Autofix, EgressRequest, Preferences, ProgressStep, SandboxSettings, SecuritySettings, Task, TaskStatus, Trigger } from "../api/schemas";
+import type { Artifact, Autofix, EgressRequest, Preferences, SandboxSettings, SecuritySettings, Task, TaskStatus, Trigger } from "../api/schemas";
 
 export const model = "Vertex AI Gemini Neon";
 export const image = "go-linux v0.1.1";
@@ -39,7 +39,6 @@ export function blankTask(
     requestedAt: updatedAt,
     workBranch: null,
     slackNotify: true,
-    steps: progressSteps(status),
     logs: [],
     changes: [],
     diffs: [],
@@ -256,24 +255,3 @@ export function seedAutofix(): Autofix[] {
   ];
 }
 
-/** バックエンドの progressSteps と同じ段階。状態から導く。 */
-function progressSteps(status: TaskStatus): ProgressStep[] {
-  const labels = ["作業環境を準備する", "依頼を実行する", "変更内容の承認を待つ", "Pull Request を作成する"];
-  const current: Partial<Record<TaskStatus, number>> = {
-    queued: 0,
-    running: 1,
-    testing: 1,
-    awaiting_approval: 2,
-    approved: 3,
-    completed: 4,
-    failed: 1,
-    discarded: 2,
-    expired: 2,
-  };
-  const at = current[status] ?? 0;
-  const stopped = status === "failed" || status === "discarded" || status === "expired";
-  return labels.map((label, i) => ({
-    label,
-    state: i < at ? "done" : i === at && stopped ? "failed" : i === at && at < labels.length ? "active" : "pending",
-  }));
-}

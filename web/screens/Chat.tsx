@@ -8,9 +8,9 @@ import { ChatMessage, Prose } from "@/components/ui/ChatMessage";
 import { Composer, type ComposerHandle } from "@/components/ui/Composer";
 import { DiffView } from "@/components/ui/DiffView";
 import { Empty, ErrorMessage, WarningMessage } from "@/components/ui/Feedback";
-import { ProgressList } from "@/components/ui/ProgressList";
 import { Row, Stack } from "@/components/ui/layout";
 import { List, Text } from "@/components/ui/Text";
+import { Thinking } from "@/components/ui/Thinking";
 import { useSendMessage, useSession, useTask } from "@/lib/api/hooks";
 import type { Session, Task } from "@/lib/api/schemas";
 import { clock } from "@/lib/format";
@@ -53,6 +53,7 @@ export function Chat({ taskId }: { taskId: string }) {
 function Conversation({ task, session, onRevise }: { task: Task; session?: Session; onRevise: () => void }) {
   const timezone = useTimezone();
   const time = (iso: string) => clock(iso, timezone);
+  const active = task.status === "queued" || task.status === "running" || task.status === "testing";
   const reviewable =
     task.status === "awaiting_approval" || task.status === "approved" || (task.status === "completed" && task.diffs.length > 0);
 
@@ -67,14 +68,14 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
         </ChatMessage>
       ))}
 
-      {(task.steps.length > 0 || task.blockedHosts.length > 0) && (
+      {active && (
+        <ChatMessage role="agent">
+          <Thinking />
+        </ChatMessage>
+      )}
+
+      {task.blockedHosts.length > 0 && (
       <ChatMessage role="agent">
-        {task.steps.length > 0 && (
-          <>
-            <Text block>了解しました。</Text>
-            <ProgressList steps={task.steps} />
-          </>
-        )}
         {task.blockedHosts.length > 0 && (
           <WarningMessage
             message={`外部ネットワークへの接続を遮断しました: ${task.blockedHosts.join("、")}。必要な場合はセキュリティガード画面で許可し、修正を依頼してください。`}
@@ -90,7 +91,6 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
 
       {reviewable && (
         <ChatMessage role="agent" time={time(task.approval?.at ?? task.updatedAt)}>
-          <Text block>作業が完了しました。</Text>
           {task.changes.length > 0 && (
             <Stack gap={1}>
               <Text variant="strong">変更点:</Text>
