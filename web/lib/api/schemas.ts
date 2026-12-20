@@ -37,6 +37,12 @@ const logLineSchema = z.object({
 });
 export type LogLine = z.infer<typeof logLineSchema>;
 
+export const progressStepSchema = z.object({
+  label: z.string(),
+  state: z.enum(["done", "active", "pending", "failed"]),
+});
+export type ProgressStep = z.infer<typeof progressStepSchema>;
+
 const diffSchema = z.object({ file: z.string(), lines: z.array(z.string()) });
 
 export const taskSummarySchema = z.object({
@@ -58,6 +64,7 @@ export const taskSchema = taskSummarySchema.extend({
   requestedAt: z.string(),
   workBranch: z.string().nullable(),
   slackNotify: z.boolean(),
+  steps: z.array(progressStepSchema),
   logs: z.array(logLineSchema),
   changes: z.array(z.string()),
   diffs: z.array(diffSchema),
