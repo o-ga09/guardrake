@@ -302,7 +302,15 @@
     },
     "SetPublishErrorReason": {
       "Type": "Pass",
-      "InputPath": "$.error.Error",
+      "Parameters": {
+        "text.$": "States.Format('{}: {}', $.error.Error, $.error.Cause)"
+      },
+      "ResultPath": "$.publishError",
+      "Next": "SetPublishErrorReasonText"
+    },
+    "SetPublishErrorReasonText": {
+      "Type": "Pass",
+      "InputPath": "$.publishError.text",
       "ResultPath": "$.reason",
       "Next": "AwaitApproval"
     },
@@ -575,7 +583,7 @@
             "S": "failed"
           },
           ":reason": {
-            "S.$": "$.error.Error"
+            "S.$": "States.Format('{}: {}', $.error.Error, $.error.Cause)"
           }
         }
       },

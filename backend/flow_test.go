@@ -114,3 +114,18 @@ func TestStateMachineDefinition(t *testing.T) {
 		t.Errorf("autofix awaiting transition mismatch: %+v / %+v", def.States["CheckAutoPublishPermission"], def.States["SetAutofixAwaiting"])
 	}
 }
+
+// Lambda errors written with errors.New all have the type "errorString", so a
+// failure reason built from $.error.Error alone hides what went wrong.
+func TestFailureReasonKeepsErrorCause(t *testing.T) {
+	raw, err := os.ReadFile("../infra/app/flow.asl.json.tftpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"$.error.Error"`) {
+		t.Error("a failure reason must not be only $.error.Error; include $.error.Cause")
+	}
+	if got := strings.Count(string(raw), "$.error.Error, $.error.Cause"); got != 2 {
+		t.Errorf("reasons that include the cause = %d, want 2 (MarkFailedFromError, SetPublishErrorReason)", got)
+	}
+}
