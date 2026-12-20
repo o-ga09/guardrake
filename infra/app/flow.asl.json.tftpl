@@ -83,6 +83,19 @@
             }
           ],
           "Next": "CheckAutofixMode"
+        },
+        {
+          "And": [
+            {
+              "Variable": "$.agent.passed",
+              "BooleanEquals": true
+            },
+            {
+              "Variable": "$.agent.has_patch",
+              "BooleanEquals": false
+            }
+          ],
+          "Next": "MarkCompleted"
         }
       ],
       "Default": "MarkFailedFromAgent"

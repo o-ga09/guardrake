@@ -10,7 +10,7 @@ import { DiffView } from "@/components/ui/DiffView";
 import { Empty, ErrorMessage, WarningMessage } from "@/components/ui/Feedback";
 import { ProgressList } from "@/components/ui/ProgressList";
 import { Row, Stack } from "@/components/ui/layout";
-import { Code, List, Text } from "@/components/ui/Text";
+import { List, Text } from "@/components/ui/Text";
 import { useSendMessage, useSession, useTask } from "@/lib/api/hooks";
 import type { Session, Task } from "@/lib/api/schemas";
 import { clock } from "@/lib/format";
@@ -68,9 +68,7 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
       ))}
 
       <ChatMessage role="agent">
-        <Text block>
-          了解しました。隔離サンドボックスで <Code>{task.repo}</Code> を検証します。
-        </Text>
+        <Text block>了解しました。</Text>
         <ProgressList steps={task.steps} />
         {task.blockedHosts.length > 0 && (
           <WarningMessage
@@ -86,7 +84,7 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
 
       {reviewable && (
         <ChatMessage role="agent" time={time(task.approval?.at ?? task.updatedAt)}>
-          <Text block>修正とテストが完了し、隔離サンドボックス環境でテストが成功しました。</Text>
+          <Text block>作業が完了しました。</Text>
           {task.changes.length > 0 && (
             <Stack gap={1}>
               <Text variant="strong">変更点:</Text>
@@ -104,11 +102,7 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
 
       {task.status === "failed" && (
         <ChatMessage role="agent" time={time(task.updatedAt)}>
-          <Text block>
-            {task.failure && task.failure.tests.length > 0
-              ? "テストが失敗したため、Pull Request は作成していません。"
-              : "タスクが失敗したため、Pull Request は作成していません。"}
-          </Text>
+          <Text block>タスクが失敗したため、Pull Request は作成していません。</Text>
           {task.failure && (
             <Stack gap={2}>
               {task.failure.tests.length > 0 && (
@@ -122,6 +116,12 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
           )}
           <Text block>再試行しますか?</Text>
           <TaskActions task={task} onRevise={onRevise} />
+        </ChatMessage>
+      )}
+
+      {task.status === "completed" && !task.pullRequest && task.diffs.length === 0 && (
+        <ChatMessage role="agent" time={time(task.updatedAt)}>
+          <Prose>{task.changes.length > 0 ? task.changes.join("\n") : "完了しました。"}</Prose>
         </ChatMessage>
       )}
 

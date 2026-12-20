@@ -108,9 +108,8 @@ func TestWorkerReportsFailureToFlow(t *testing.T) {
 		result taskResult
 		err    error
 	}{
-		"failing tests": {result: taskResult{patch: []byte("diff")}},
-		"no change":     {result: taskResult{passed: true}},
-		"error":         {err: errors.New("boot")},
+		"failing command": {result: taskResult{patch: []byte("diff")}},
+		"error":           {err: errors.New("boot")},
 	} {
 		w, _, blobs, fl := newWorker(t, tc.result, tc.err)
 		work(t, w, message(t, request, "tok-1"))
@@ -426,4 +425,15 @@ func TestWorkerRecordsUsageWarnsAt80PercentAndHandlesLimits(t *testing.T) {
 			t.Errorf("task failed due to metering write error: %+v", out)
 		}
 	})
+}
+
+// A request that needs no change, such as a question, ends without a patch and
+// is not a failure: Step Functions completes it without approval.
+func TestWorkerReportsAnAnswerWithoutAPatchAsPassed(t *testing.T) {
+	w, _, _, fl := newWorker(t, taskResult{passed: true, summary: "hello"}, nil)
+	work(t, w, message(t, request, "tok-1"))
+	out := workerOutcome(t, fl)
+	if !out.Passed || out.HasPatch || out.Reason != "" {
+		t.Errorf("out %+v", out)
+	}
 }

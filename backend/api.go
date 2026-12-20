@@ -583,7 +583,7 @@ func (a *api) detail(ctx context.Context, id string) (httpResponse, error) {
 
 	out := map[string]any{
 		"prompt": t.UserPrompt, "origin": origin, "requestedAt": isoTime(t.CreatedAt),
-		"workBranch": workBranch, "slackNotify": t.SlackNotify, "steps": progressSteps(t.Status, len(bytes.TrimSpace(log)) > 0, hasFailedTest(tests)),
+		"workBranch": workBranch, "slackNotify": t.SlackNotify, "steps": progressSteps(t.Status, len(bytes.TrimSpace(log)) > 0, t.PatchSHA256 != ""),
 		"logs": parseLog(log, security.MaskLogs), "changes": changes, "diffs": diffs, "files": files,
 		"tests": tests, "failure": failed, "approval": approval, "pullRequest": pr, "messages": messages,
 		"notice": notice, "patchSha256": shown, "blockedHosts": blockedHosts,
