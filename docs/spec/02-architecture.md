@@ -70,8 +70,8 @@ JIT は速くならなかったので、既定は無効のままにする。
 
 ## 依存モジュール
 
-- テストの前にホスト側で `go mod download` を実行し、モジュールキャッシュをゲストに読み取り専用でマウントする。
-- ゲストでは `GOPROXY=off` にする。
+- ホスト側では依存を事前に取得しない。Go 以外のタスクやリポジトリのないタスクでも準備が失敗しないようにするため。
+- ゲストは `GOPROXY=https://proxy.golang.org` で、モジュールをゲスト内の `/tmp` に取得する。`proxy.golang.org`、`sum.golang.org`、`storage.googleapis.com` は既定で通信を許可する(設定画面での追加は不要)。
 - エージェントが新しい依存を追加するタスクは、最初の版の対象外。
 
 ## LLM: Vertex AI の Gemini Neon

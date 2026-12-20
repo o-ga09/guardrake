@@ -1,6 +1,6 @@
 // 画面デザインのサンプル値をもとにしたモックのデータ。
 // モデル、版、メモリは docs/spec/02-architecture.md の値にしている。
-import type { Artifact, Autofix, EgressRequest, Preferences, SandboxSettings, SecuritySettings, Task, TaskStatus, Trigger } from "../api/schemas";
+import type { Artifact, Autofix, EgressRequest, Preferences, ProgressStep, SandboxSettings, SecuritySettings, Task, TaskStatus, Trigger } from "../api/schemas";
 
 export const model = "Vertex AI Gemini Neon";
 export const image = "go-linux v0.1.1";
@@ -39,7 +39,7 @@ export function blankTask(
     requestedAt: updatedAt,
     workBranch: null,
     slackNotify: true,
-    plan: [],
+    steps: progressSteps(status),
     logs: [],
     changes: [],
     diffs: [],
@@ -76,12 +76,6 @@ const paginationDiff = [
   "+    offset := (page - 1) * limit",
 ];
 
-const plan = [
-  "handlers/users.go の offset 計算とパラメータ検証を修正します",
-  "handlers/users_test.go に境界値のテストを追加します",
-  "隔離環境で go test ./... を実行します",
-];
-
 export function seedTasks(): Task[] {
   return [
     blankTask("task_142", "ユーザー一覧 API のページネーションを修正", "awaiting_approval", at(0, "09:43:00"), {
@@ -92,7 +86,6 @@ export function seedTasks(): Task[] {
       requestedAt: at(0, "09:40:00"),
       durationSeconds: 82,
       workBranch: "agent/fix-pagination",
-      plan,
       logs: [
         { time: "09:42:10", tag: "HOST", text: "ワークスペースをマウント(my-org/user-service)" },
         { time: "09:42:12", tag: "LLM", text: "handlers/users.go:42 で offset の計算ミスを検出" },
@@ -122,7 +115,6 @@ export function seedTasks(): Task[] {
       prompt: "Dockerfile の entrypoint が壊れていて、コンテナが起動しません。修正してください。",
       requestedAt: at(1, "11:08:00"),
       durationSeconds: 48,
-      plan: ["Dockerfile の entrypoint を確認して修正します", "go test ./... を実行します"],
       logs: [
         { time: "11:08:20", tag: "HOST", text: "ワークスペースをマウント(my-org/user-service)" },
         { time: "11:08:41", tag: "SANDBOX", text: "go test ./..." },
@@ -262,4 +254,32 @@ export function seedAutofix(): Autofix[] {
     { id: "fix_315", number: 315, title: "DB マイグレーションの整理", branch: "agent/tidy-migrations", reason: "CI 失敗(テスト)", status: "limit_reached", attempt: 3, maxAttempts: 3, updatedAt: at(1, "15:30:00") },
     { id: "fix_312", number: 312, title: "ヘルスチェックのエンドポイントを追加", branch: "agent/add-healthcheck", reason: "CI 失敗(ビルド)", status: "applied", attempt: 2, maxAttempts: 3, updatedAt: at(2, "13:20:00") },
   ];
+}
+
+/** バックエンドの progressSteps と同じ段階。状態から導く。 */
+function progressSteps(status: TaskStatus): ProgressStep[] {
+  const labels = [
+    "作業環境を準備する",
+    "隔離サンドボックスで修正する",
+    "テストを実行する",
+    "変更内容の承認を待つ",
+    "Pull Request を作成する",
+  ];
+  const current: Partial<Record<TaskStatus, number>> = {
+    queued: 0,
+    running: 1,
+    testing: 2,
+    awaiting_approval: 3,
+    approved: 4,
+    completed: 5,
+    failed: 2,
+    discarded: 3,
+    expired: 3,
+  };
+  const at = current[status] ?? 0;
+  const stopped = status === "failed" || status === "discarded" || status === "expired";
+  return labels.map((label, i) => ({
+    label,
+    state: i < at ? "done" : i === at && stopped ? "failed" : i === at && at < labels.length ? "active" : "pending",
+  }));
 }

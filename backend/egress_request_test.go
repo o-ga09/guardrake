@@ -56,21 +56,21 @@ func TestResolveAllowedDomainsByScopeAndPermit(t *testing.T) {
 	}
 
 	gotA := resolveAllowedDomains(sec, "o-ga09/repo-a", []string{"task-1.example.com", "repo-a.example.com"})
-	wantA := []string{"global.example.com", "repo-a.example.com", "task-1.example.com"}
+	wantA := append(slices.Clone(goModuleHosts), "global.example.com", "repo-a.example.com", "task-1.example.com")
 	if !slices.Equal(gotA, wantA) {
 		t.Fatalf("repo-a task-1 domains = %v, want %v", gotA, wantA)
 	}
 
 	// Another task in repo-a gets global + repo-a, not task-1's domain.
 	gotA2 := resolveAllowedDomains(sec, "o-ga09/repo-a", nil)
-	wantA2 := []string{"global.example.com", "repo-a.example.com"}
+	wantA2 := append(slices.Clone(goModuleHosts), "global.example.com", "repo-a.example.com")
 	if !slices.Equal(gotA2, wantA2) {
 		t.Fatalf("repo-a task-2 domains = %v, want %v", gotA2, wantA2)
 	}
 
 	// Repo-b does not receive repo-a or task-1 domains.
 	gotB := resolveAllowedDomains(sec, "o-ga09/repo-b", nil)
-	wantB := []string{"global.example.com", "repo-b.example.com"}
+	wantB := append(slices.Clone(goModuleHosts), "global.example.com", "repo-b.example.com")
 	if !slices.Equal(gotB, wantB) {
 		t.Fatalf("repo-b domains = %v, want %v", gotB, wantB)
 	}

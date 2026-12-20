@@ -8,12 +8,12 @@ import { ChatMessage, Prose } from "@/components/ui/ChatMessage";
 import { Composer, type ComposerHandle } from "@/components/ui/Composer";
 import { DiffView } from "@/components/ui/DiffView";
 import { Empty, ErrorMessage, WarningMessage } from "@/components/ui/Feedback";
-import { LogConsole } from "@/components/ui/LogConsole";
+import { ProgressList } from "@/components/ui/ProgressList";
 import { Row, Stack } from "@/components/ui/layout";
 import { Code, List, Text } from "@/components/ui/Text";
 import { useSendMessage, useSession, useTask } from "@/lib/api/hooks";
 import type { Session, Task } from "@/lib/api/schemas";
-import { clock, statusLabels } from "@/lib/format";
+import { clock } from "@/lib/format";
 import { QueryState } from "./shared/QueryState";
 import { TaskActions } from "./shared/TaskActions";
 import { useTimezone } from "./shared/useTimezone";
@@ -53,7 +53,6 @@ export function Chat({ taskId }: { taskId: string }) {
 function Conversation({ task, session, onRevise }: { task: Task; session?: Session; onRevise: () => void }) {
   const timezone = useTimezone();
   const time = (iso: string) => clock(iso, timezone);
-  const active = task.status === "queued" || task.status === "running" || task.status === "testing";
   const reviewable =
     task.status === "awaiting_approval" || task.status === "approved" || (task.status === "completed" && task.diffs.length > 0);
 
@@ -72,25 +71,7 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
         <Text block>
           了解しました。隔離サンドボックスで <Code>{task.repo}</Code> を検証します。
         </Text>
-        {task.plan.length > 0 && (
-          <Stack gap={1}>
-            <Text variant="strong">計画:</Text>
-            <List ordered items={task.plan} />
-          </Stack>
-        )}
-        <LogConsole
-          title="サンドボックス実行ログ"
-          meta={`${task.sandbox.id} ・ 隔離(接続は許可先のみ、AWS 認証情報なし)`}
-          lines={task.logs}
-          failed={task.status === "failed"}
-          status={
-            active
-              ? `状態: ${statusLabels[task.status].label}`
-              : task.status === "failed"
-                ? "状態: 失敗(Pull Request は作成していません)"
-                : "状態: 実行完了"
-          }
-        />
+        <ProgressList steps={task.steps} />
         {task.blockedHosts.length > 0 && (
           <WarningMessage
             message={`外部ネットワークへの接続を遮断しました: ${task.blockedHosts.join("、")}。必要な場合はセキュリティガード画面で許可し、修正を依頼してください。`}
@@ -123,7 +104,11 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
 
       {task.status === "failed" && (
         <ChatMessage role="agent" time={time(task.updatedAt)}>
-          <Text block>テストが失敗したため、Pull Request は作成していません。</Text>
+          <Text block>
+            {task.failure && task.failure.tests.length > 0
+              ? "テストが失敗したため、Pull Request は作成していません。"
+              : "タスクが失敗したため、Pull Request は作成していません。"}
+          </Text>
           {task.failure && (
             <Stack gap={2}>
               {task.failure.tests.length > 0 && (
