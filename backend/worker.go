@@ -150,9 +150,7 @@ func (w *worker) process(ctx context.Context, m events.SQSMessage) error {
 		out.Passed, out.Reason = false, runErr.Error()
 		result.log = append(result.log, []byte("\n"+out.Reason+"\n")...)
 	case !result.passed:
-		out.Reason = "the tests failed"
-	case len(result.patch) == 0:
-		out.Reason = "nothing was changed"
+		out.Reason = "the command failed"
 	}
 	prefix := "artifacts/" + r.TaskID + "/"
 	egressList := result.egress

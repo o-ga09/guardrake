@@ -16,22 +16,22 @@ import (
 )
 
 const (
-	// maxTestRuns is the first run of the tests and 3 retries.
-	maxTestRuns = 4
+	// maxCommandRuns bounds the commands the model runs in the sandbox.
+	maxCommandRuns = 10
 	// maxCodeRuns bounds what one task spends of Claude.
 	maxCodeRuns = 6
 
 	maxFileSize = 256 << 10
 	maxFiles    = 2000
-	// testOutputLimit is how much of each stream of a test the model is sent.
-	testOutputLimit = 16 << 10
+	// commandOutputLimit is how much of each stream of a command the model is sent.
+	commandOutputLimit = 16 << 10
 	// guestSettle is how long after a change the tests wait: the test
 	// guest reuses the names and attributes of a mount for up to a second.
 	guestSettle = 1100 * time.Millisecond
 )
 
-// testFunc runs the tests of the task on the workspace.
-type testFunc func(ctx context.Context) (CommandResult, error)
+// commandFunc runs a shell command in the sandbox, on the workspace.
+type commandFunc func(ctx context.Context, command string) (CommandResult, error)
 
 // codeFunc has Claude Code carry out an instruction on the workspace.
 type codeFunc func(ctx context.Context, instruction string) (string, error)
@@ -41,53 +41,49 @@ type codeFunc func(ctx context.Context, instruction string) (string, error)
 type workspaceTools struct {
 	// root keeps every read in the workspace: the guest writes it, and can
 	// leave links that point anywhere.
-	root *os.Root
-	test         testFunc
+	root         *os.Root
+	run          commandFunc
 	code         codeFunc
 	blockedHosts func() []string
 	// coded counts the calls of code.
 	coded int
 
-	tested   bool // the workspace has not changed since the last run
-	last     CommandResult
-	runs     int
-	failures int
-	changed  time.Time // the last change
+	runs    int
+	changed time.Time // the last change
 	// fatal is why the tests or Claude Code could not be run at all, which ends the task.
 	fatal error
 }
 
-func newWorkspaceTools(workspace string, test testFunc, code codeFunc) (*workspaceTools, error) {
+func newWorkspaceTools(workspace string, run commandFunc, code codeFunc) (*workspaceTools, error) {
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
 		return nil, err
 	}
-	return &workspaceTools{root: root, test: test, code: code}, nil
+	return &workspaceTools{root: root, run: run, code: code}, nil
 }
 
 func (w *workspaceTools) close() error { return w.root.Close() }
 
-func (w *workspaceTools) passed() bool    { return w.tested && w.last.ExitCode == 0 }
-func (w *workspaceTools) exhausted() bool { return w.failures >= maxTestRuns }
-
-func (w *workspaceTools) runTests(ctx context.Context) error {
+func (w *workspaceTools) runCommand(ctx context.Context, command string) (CommandResult, error) {
+	if w.run == nil {
+		return CommandResult{}, errors.New("no command can be run in this task")
+	}
+	if w.runs >= maxCommandRuns {
+		return CommandResult{}, errors.New("too many commands were run; stop and report")
+	}
 	select {
 	case <-ctx.Done():
-		w.fatal = fmt.Errorf("run the tests: %w", ctx.Err())
-		return w.fatal
+		w.fatal = fmt.Errorf("run the command: %w", ctx.Err())
+		return CommandResult{}, w.fatal
 	case <-time.After(time.Until(w.changed.Add(guestSettle))):
 	}
-	res, err := w.test(ctx)
-	if err != nil {
-		w.fatal = fmt.Errorf("run the tests: %w", err)
-		return w.fatal
-	}
-	w.tested, w.last = true, res
 	w.runs++
-	if res.ExitCode != 0 {
-		w.failures++
+	res, err := w.run(ctx, command)
+	if err != nil {
+		w.fatal = fmt.Errorf("run the command: %w", err)
+		return CommandResult{}, w.fatal
 	}
-	return nil
+	return res, nil
 }
 
 type tool struct {
@@ -114,9 +110,6 @@ func (w *workspaceTools) tools() []gollem.Tool {
 				if w.fatal != nil {
 					return nil, w.fatal
 				}
-				if w.exhausted() {
-					return nil, errors.New("the tests have failed too many times; stop calling tools and report what is wrong")
-				}
 				return run(ctx, args)
 			},
 		}
@@ -134,21 +127,23 @@ func (w *workspaceTools) tools() []gollem.Tool {
 				content, err := w.read(str(args, "path"))
 				return map[string]any{"content": content}, err
 			}),
-		define("claude_code", "Have Claude Code change the workspace. It reads and edits files and runs commands. A later call continues its conversation.",
+		define("claude_code", "Hand a task to Claude Code, a general-purpose agent in the sandbox. It reads and edits files and runs commands, for investigating, coding, writing documents and other artifacts, and more. A later call continues its conversation.",
 			map[string]*gollem.Parameter{"instruction": param("What to do, with all it needs to know")},
 			func(ctx context.Context, args map[string]any) (map[string]any, error) {
 				answer, err := w.runCode(ctx, str(args, "instruction"))
 				return map[string]any{"answer": answer}, err
 			}),
-		define("run_tests", "Run the tests of the workspace in the sandbox, which has no network.", nil,
-			func(ctx context.Context, _ map[string]any) (map[string]any, error) {
-				if err := w.runTests(ctx); err != nil {
+		define("run_command", "Run a shell command in the sandbox on the workspace, for example the tests of the repository. The sandbox reaches no network except the Go module registries.",
+			map[string]*gollem.Parameter{"command": param("The shell command, run with sh -c in the workspace")},
+			func(ctx context.Context, args map[string]any) (map[string]any, error) {
+				res, err := w.runCommand(ctx, str(args, "command"))
+				if err != nil {
 					return nil, err
 				}
 				return map[string]any{
-					"exit_code": w.last.ExitCode,
-					"stdout":    tail(w.last.Stdout, testOutputLimit),
-					"stderr":    tail(w.last.Stderr, testOutputLimit),
+					"exit_code": res.ExitCode,
+					"stdout":    tail(res.Stdout, commandOutputLimit),
+					"stderr":    tail(res.Stderr, commandOutputLimit),
 				}, nil
 			}),
 	}
@@ -202,12 +197,12 @@ func (w *workspaceTools) read(name string) (string, error) {
 
 func (w *workspaceTools) runCode(ctx context.Context, instruction string) (string, error) {
 	if w.coded >= maxCodeRuns {
-		return "", errors.New("Claude Code has been called too many times; run the tests and report")
+		return "", errors.New("Claude Code has been called too many times; report what was done")
 	}
 	w.coded++
 	answer, err := w.code(ctx, instruction)
 	// Whether it succeeded or not, the files may have changed.
-	w.tested, w.changed = false, time.Now()
+	w.changed = time.Now()
 	if w.blockedHosts != nil {
 		if hosts := w.blockedHosts(); len(hosts) > 0 {
 			note := "接続を遮断した宛先: " + strings.Join(hosts, ", ") + "。許可は利用者が管理画面で決める"

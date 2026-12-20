@@ -138,6 +138,15 @@ func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 		}
 		code = res.ExitCode
 	} else {
+		shell := func(ctx context.Context, line string) (CommandResult, error) {
+			res, err := sandbox.Run(ctx, "sh", "-c", line)
+			fmt.Fprint(logs, res.Stdout, res.Stderr)
+			if err != nil {
+				return res, fmt.Errorf("run %q after %s: %w", line, res.Duration.Round(time.Second), err)
+			}
+			fmt.Fprintf(logs, "exit %d in %s\n", res.ExitCode, res.Duration.Round(time.Millisecond))
+			return res, nil
+		}
 		logger := slog.New(slog.NewTextHandler(logs, nil))
 		// Booted when the model first asks for a change.
 		var claude *claudeGuest
@@ -173,7 +182,7 @@ func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 			},
 			Prompt:       o.task,
 			Workspace:    o.workspace,
-			Test:         command,
+			Run:          shell,
 			BlockedHosts: gw.newBlockedTracker(),
 			Logger:       logger,
 		})
@@ -184,10 +193,6 @@ func run(ctx context.Context, o options, patch, logs io.Writer) (int, error) {
 		if o.summary != nil {
 			*o.summary = out.Summary
 		}
-		if !out.Passed {
-			fmt.Fprintf(logs, "task failed: the tests failed %d times\n", out.Failures)
-		}
-		code = out.Test.ExitCode
 		// Nothing may change the workspace while the patch is taken.
 		if err := stopClaude(); err != nil {
 			return 0, err

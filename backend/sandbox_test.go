@@ -90,9 +90,8 @@ func TestSandbox(t *testing.T) {
 	// the tests right after.
 	t.Run("sees the host's edits", func(t *testing.T) {
 		writeFile(t, ws, "b.txt", "one\n")
-		var script string
-		w, err := newWorkspaceTools(ws, func(ctx context.Context) (CommandResult, error) {
-			return s.Run(ctx, "sh", "-c", script)
+		w, err := newWorkspaceTools(ws, func(ctx context.Context, line string) (CommandResult, error) {
+			return s.Run(ctx, "sh", "-c", line)
 		}, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -100,12 +99,12 @@ func TestSandbox(t *testing.T) {
 		defer w.close()
 		check := func(command, want string) {
 			t.Helper()
-			script = command
-			if err := w.runTests(ctx); err != nil {
+			res, err := w.runCommand(ctx, command)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if w.last.Stdout != want {
-				t.Errorf("%s = %+v, want %q", command, w.last, want)
+			if res.Stdout != want {
+				t.Errorf("%s = %+v, want %q", command, res, want)
 			}
 		}
 		check("cat b.txt; ls new 2>/dev/null; true", "one\n")

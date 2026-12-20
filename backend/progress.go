@@ -1,60 +1,50 @@
 package main
 
-// progressStep is one item of the checklist the chat screen shows while a task
-// runs. State is one of done, active, pending and failed.
+// progressStep is one item of the checklist the chat screen shows for a task
+// that has a patch to approve. State is one of done, active, pending and failed.
 type progressStep struct {
 	Label string `json:"label"`
 	State string `json:"state"`
 }
 
-// progressLabels are the stages every task goes through, in order.
-var progressLabels = []string{
-	"作業環境を準備する",
-	"隔離サンドボックスで修正する",
-	"テストを実行する",
-	"変更内容の承認を待つ",
-	"Pull Request を作成する",
-}
-
 const (
 	stageSetup = iota
-	stageEdit
-	stageTest
+	stageRun
 	stageApproval
 	stagePullRequest
 	stageDone
 )
 
+// progressLabels are the stages from the request to the pull request.
+var progressLabels = []string{
+	"作業環境を準備する",
+	"依頼を実行する",
+	"変更内容の承認を待つ",
+	"Pull Request を作成する",
+}
+
 // progressSteps is derived from what the task records, so the stages need no
-// storage of their own. A failed task shows its failure on the stage that was
-// reached: the tests when some failed, the sandbox when it left a log, and the
-// setup otherwise.
-func progressSteps(status string, hasLog, testsFailed bool) []progressStep {
-	current := stageSetup
+// storage of their own. A task without a patch, such as a chat or a task still
+// running, has no steps: its reply is the message. A task with a patch shows
+// how far its approval and pull request have come.
+func progressSteps(status string, hasPatch bool) []progressStep {
+	if !hasPatch {
+		return []progressStep{}
+	}
+	current := stageDone
 	failed := false
 	switch status {
-	case statusQueued:
-		current = stageSetup
-	case statusRunning:
-		current = stageEdit
 	case statusAwaitingApproval:
 		current = stageApproval
 	case statusApproved:
 		current = stagePullRequest
 	case statusCompleted:
 		current = stageDone
-	case statusFailed:
-		failed = true
-		switch {
-		case testsFailed:
-			current = stageTest
-		case hasLog:
-			current = stageEdit
-		}
 	case statusDiscarded, statusExpired:
 		// The approval was not given: what came before it is done.
-		current = stageApproval
-		failed = true
+		current, failed = stageApproval, true
+	default:
+		return []progressStep{}
 	}
 	steps := make([]progressStep, len(progressLabels))
 	for i, label := range progressLabels {
@@ -64,19 +54,10 @@ func progressSteps(status string, hasLog, testsFailed bool) []progressStep {
 			state = "done"
 		case i == current && failed:
 			state = "failed"
-		case i == current && current < stageDone:
+		case i == current:
 			state = "active"
 		}
 		steps[i] = progressStep{Label: label, State: state}
 	}
 	return steps
-}
-
-func hasFailedTest(tests []map[string]string) bool {
-	for _, test := range tests {
-		if test["result"] == "failed" {
-			return true
-		}
-	}
-	return false
 }

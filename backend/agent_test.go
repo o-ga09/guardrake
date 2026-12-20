@@ -42,116 +42,104 @@ func write(content string) *gollem.Response {
 // code is a Claude Code that does nothing.
 func code(context.Context, string) (string, error) { return "changed", nil }
 
-func exits(codes ...int) (testFunc, *int) {
-	runs := new(int)
-	return func(context.Context) (CommandResult, error) {
-		code := codes[min(*runs, len(codes)-1)]
-		*runs++
-		return CommandResult{ExitCode: code, Stdout: "test output"}, nil
-	}, runs
+// commands is a sandbox that records the commands and exits with the codes.
+func commands(codes ...int) (commandFunc, *[]string) {
+	ran := &[]string{}
+	return func(_ context.Context, line string) (CommandResult, error) {
+		code := codes[min(len(*ran), len(codes)-1)]
+		*ran = append(*ran, line)
+		return CommandResult{ExitCode: code, Stdout: "command output"}, nil
+	}, ran
 }
 
-func orchestrate(t *testing.T, llm gollem.LLMClient, test testFunc) Outcome {
+func orchestrate(t *testing.T, llm gollem.LLMClient, run commandFunc) Outcome {
 	t.Helper()
-	out, err := Orchestrate(context.Background(), llm, Task{Prompt: "fix it", Workspace: t.TempDir(), Test: test, Code: code})
+	out, err := Orchestrate(context.Background(), llm, Task{Prompt: "hello", Workspace: t.TempDir(), Run: run, Code: code})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return out
 }
 
-func TestOrchestrateTestsWhatTheModelDidNot(t *testing.T) {
+// A greeting is answered by the orchestrator: nothing is run, nobody is asked
+// to change anything, and the host runs no command of its own.
+func TestOrchestrateAnswersWithoutTools(t *testing.T) {
+	llm, _ := scripted(&gollem.Response{Texts: []string{"こんにちは"}})
+	run, ran := commands(0)
+	coded := 0
+	out, err := Orchestrate(context.Background(), llm, Task{Prompt: "Hellow!", Workspace: t.TempDir(), Run: run,
+		Code: func(context.Context, string) (string, error) { coded++; return "", nil }})
+	if err != nil || out.Summary != "こんにちは" || len(*ran) != 0 || coded != 0 {
+		t.Errorf("out = %+v, err = %v, ran %v, coded %d", out, err, *ran, coded)
+	}
+}
+
+// The host does not run a command after the model's edit.
+func TestOrchestrateDoesNotRunACommandOfItsOwn(t *testing.T) {
 	llm, _ := scripted(write("x"))
-	test, runs := exits(0)
-	out := orchestrate(t, llm, test)
-	if !out.Passed || *runs != 1 || out.Summary != "done" {
-		t.Errorf("outcome = %+v, %d runs", out, *runs)
+	run, ran := commands(1)
+	if out := orchestrate(t, llm, run); out.Summary != "done" || len(*ran) != 0 {
+		t.Errorf("out = %+v, ran %v", out, *ran)
 	}
 }
 
-func TestOrchestrateDoesNotRepeatATest(t *testing.T) {
-	llm, _ := scripted(write("x"), callTool("run_tests", nil))
-	test, runs := exits(0)
-	if out := orchestrate(t, llm, test); !out.Passed || *runs != 1 {
-		t.Errorf("outcome = %+v, %d runs", out, *runs)
+func TestOrchestrateRunsTheCommandTheModelAsksFor(t *testing.T) {
+	llm, sent := scripted(callTool("run_command", map[string]any{"command": "npm test"}))
+	run, ran := commands(1)
+	orchestrate(t, llm, run)
+	if len(*ran) != 1 || (*ran)[0] != "npm test" {
+		t.Errorf("ran %v", *ran)
 	}
-}
-
-func TestOrchestrateDoesNotTrustAPassBeforeAnEdit(t *testing.T) {
-	llm, _ := scripted(write("x"), callTool("run_tests", nil), write("y"))
-	test, runs := exits(0, 1)
-	if out := orchestrate(t, llm, test); out.Passed || *runs != 2 {
-		t.Errorf("outcome = %+v, %d runs", out, *runs)
-	}
-}
-
-func TestOrchestrateReturnsAFailureToTheModel(t *testing.T) {
-	llm, sent := scripted(write("x"), &gollem.Response{Texts: []string{"first"}}, write("y"))
-	test, runs := exits(1, 0)
-	out := orchestrate(t, llm, test)
-	if !out.Passed || *runs != 2 {
-		t.Errorf("outcome = %+v, %d runs", out, *runs)
-	}
-	var feedback bool
+	var result bool
 	for _, in := range *sent {
-		if text, ok := in.(gollem.Text); ok && strings.Contains(string(text), "test output") {
-			feedback = true
+		if r, ok := in.(gollem.FunctionResponse); ok && strings.Contains(r.Name+" "+toString(r.Data), "command output") {
+			result = true
 		}
 	}
-	if !feedback {
-		t.Errorf("the model was not sent the failure: %v", *sent)
+	if !result {
+		t.Errorf("the model was not sent the result: %v", *sent)
 	}
 }
 
-// The first run and 3 retries, whether the host or the model runs the tests.
-func TestOrchestrateStopsAfterThreeRetries(t *testing.T) {
-	t.Run("host", func(t *testing.T) {
-		llm, _ := scripted()
-		test, runs := exits(1)
-		if out := orchestrate(t, llm, test); out.Passed || *runs != 1 {
-			t.Errorf("a model that edits nothing: outcome = %+v, %d runs", out, *runs)
+func toString(m map[string]any) string {
+	var b strings.Builder
+	for _, v := range m {
+		if s, ok := v.(string); ok {
+			b.WriteString(s)
 		}
-	})
-	t.Run("model", func(t *testing.T) {
-		var responses []*gollem.Response
-		for range 6 {
-			responses = append(responses, write("x"), callTool("run_tests", nil))
-		}
-		llm, _ := scripted(responses...)
-		test, runs := exits(1)
-		if out := orchestrate(t, llm, test); out.Passed || *runs != 4 {
-			t.Errorf("outcome = %+v, %d runs", out, *runs)
-		}
-	})
+	}
+	return b.String()
 }
 
-func TestOrchestrateFailsWhenTheTestCannotRun(t *testing.T) {
-	llm, _ := scripted(callTool("run_tests", nil))
-	_, err := Orchestrate(context.Background(), llm, Task{Prompt: "fix it", Workspace: t.TempDir(), Code: code,
-		Test: func(context.Context) (CommandResult, error) { return CommandResult{}, context.DeadlineExceeded }})
+func TestOrchestrateBoundsTheCommands(t *testing.T) {
+	var responses []*gollem.Response
+	for range maxCommandRuns + 3 {
+		responses = append(responses, callTool("run_command", map[string]any{"command": "true"}))
+	}
+	llm, _ := scripted(responses...)
+	run, ran := commands(0)
+	orchestrate(t, llm, run)
+	if len(*ran) != maxCommandRuns {
+		t.Errorf("%d commands", len(*ran))
+	}
+}
+
+func TestOrchestrateFailsWhenTheCommandCannotRun(t *testing.T) {
+	llm, _ := scripted(callTool("run_command", map[string]any{"command": "true"}))
+	_, err := Orchestrate(context.Background(), llm, Task{Prompt: "x", Workspace: t.TempDir(), Code: code,
+		Run: func(context.Context, string) (CommandResult, error) { return CommandResult{}, context.DeadlineExceeded }})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v", err)
 	}
 }
 
-// A retry in which the model ran the tests itself is not one in which it did
-// nothing.
-func TestOrchestrateRetriesAfterTheModelSawAFailure(t *testing.T) {
-	final := &gollem.Response{Texts: []string{"done"}}
-	llm, _ := scripted(write("x"), final, write("y"), callTool("run_tests", nil), final, write("z"))
-	test, runs := exits(1, 1, 0)
-	if out := orchestrate(t, llm, test); !out.Passed || *runs != 3 || out.Failures != 2 {
-		t.Errorf("outcome = %+v, %d runs", out, *runs)
-	}
-}
-
 func TestOrchestrateFailsWhenClaudeCodeCannotRun(t *testing.T) {
 	llm, _ := scripted(write("x"))
-	test, runs := exits(0)
-	_, err := Orchestrate(context.Background(), llm, Task{Prompt: "fix it", Workspace: t.TempDir(), Test: test,
+	run, ran := commands(0)
+	_, err := Orchestrate(context.Background(), llm, Task{Prompt: "x", Workspace: t.TempDir(), Run: run,
 		Code: func(context.Context, string) (string, error) { return "", errNoToken }})
-	if !errors.Is(err, errNoToken) || *runs != 0 {
-		t.Errorf("err = %v, %d runs", err, *runs)
+	if !errors.Is(err, errNoToken) || len(*ran) != 0 {
+		t.Errorf("err = %v, ran %v", err, *ran)
 	}
 }
 
@@ -161,11 +149,25 @@ func TestOrchestrateBoundsTheCallsOfClaudeCode(t *testing.T) {
 		responses = append(responses, write("x"))
 	}
 	llm, _ := scripted(responses...)
-	test, _ := exits(0)
 	calls := 0
-	_, err := Orchestrate(context.Background(), llm, Task{Prompt: "fix it", Workspace: t.TempDir(), Test: test,
+	_, err := Orchestrate(context.Background(), llm, Task{Prompt: "x", Workspace: t.TempDir(),
 		Code: func(context.Context, string) (string, error) { calls++; return "", nil }})
 	if err != nil || calls != maxCodeRuns {
 		t.Errorf("err = %v, %d calls", err, calls)
+	}
+}
+
+// The prompt tells the model to answer small talk itself and that Claude Code
+// is not limited to code.
+func TestSystemPromptIsAnOrchestratorsNotACodersLoop(t *testing.T) {
+	for _, want := range []string{"orchestrator", "small talk", "brainstorming", "not limited to code"} {
+		if !strings.Contains(systemPrompt, want) {
+			t.Errorf("the prompt lacks %q", want)
+		}
+	}
+	for _, unwanted := range []string{"run_tests", "Ask it to add or update tests", "until they pass"} {
+		if strings.Contains(systemPrompt, unwanted) {
+			t.Errorf("the prompt still says %q", unwanted)
+		}
 	}
 }
