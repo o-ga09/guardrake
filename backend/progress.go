@@ -15,8 +15,7 @@ const (
 	stageDone
 )
 
-// progressLabels are the stages a task may go through, in order. A request that
-// changes nothing, such as a question, ends after the run.
+// progressLabels are the stages a task goes through, in order.
 var progressLabels = []string{
 	"作業環境を準備する",
 	"依頼を実行する",
@@ -25,13 +24,13 @@ var progressLabels = []string{
 }
 
 // progressSteps is derived from what the task records, so the stages need no
-// storage of their own. A completed task that left no patch shows only the
-// stages it went through. A failed task shows its failure on the stage that was
-// reached: the run when it left a log, and the setup otherwise.
+// storage of their own. A completed task that left no patch was an answer, such
+// as to a question, and has no steps to show. A failed task shows its failure on
+// the stage that was reached: the run when it left a log, and the setup
+// otherwise.
 func progressSteps(status string, hasLog, hasPatch bool) []progressStep {
 	current := stageSetup
 	failed := false
-	labels := progressLabels
 	switch status {
 	case statusQueued:
 		current = stageSetup
@@ -44,8 +43,7 @@ func progressSteps(status string, hasLog, hasPatch bool) []progressStep {
 	case statusCompleted:
 		current = stageDone
 		if !hasPatch {
-			labels = progressLabels[:stageApproval]
-			current = len(labels)
+			return []progressStep{}
 		}
 	case statusFailed:
 		failed = true
@@ -56,8 +54,8 @@ func progressSteps(status string, hasLog, hasPatch bool) []progressStep {
 		// The approval was not given: what came before it is done.
 		current, failed = stageApproval, true
 	}
-	steps := make([]progressStep, len(labels))
-	for i, label := range labels {
+	steps := make([]progressStep, len(progressLabels))
+	for i, label := range progressLabels {
 		state := "pending"
 		switch {
 		case i < current:

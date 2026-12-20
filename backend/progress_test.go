@@ -24,7 +24,7 @@ func TestProgressSteps(t *testing.T) {
 		"awaiting":       {statusAwaitingApproval, true, true, []string{"done", "done", "active", "pending"}},
 		"approved":       {statusApproved, true, true, []string{"done", "done", "done", "active"}},
 		"completed":      {statusCompleted, true, true, []string{"done", "done", "done", "done"}},
-		"answered":       {statusCompleted, true, false, []string{"done", "done"}},
+		"answered":       {statusCompleted, true, false, []string{}},
 		"failed setup":   {statusFailed, false, false, []string{"failed", "pending", "pending", "pending"}},
 		"failed the run": {statusFailed, true, false, []string{"done", "failed", "pending", "pending"}},
 		"expired":        {statusExpired, true, true, []string{"done", "done", "failed", "pending"}},

@@ -67,9 +67,14 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
         </ChatMessage>
       ))}
 
+      {(task.steps.length > 0 || task.blockedHosts.length > 0) && (
       <ChatMessage role="agent">
-        <Text block>了解しました。</Text>
-        <ProgressList steps={task.steps} />
+        {task.steps.length > 0 && (
+          <>
+            <Text block>了解しました。</Text>
+            <ProgressList steps={task.steps} />
+          </>
+        )}
         {task.blockedHosts.length > 0 && (
           <WarningMessage
             message={`外部ネットワークへの接続を遮断しました: ${task.blockedHosts.join("、")}。必要な場合はセキュリティガード画面で許可し、修正を依頼してください。`}
@@ -81,6 +86,7 @@ function Conversation({ task, session, onRevise }: { task: Task; session?: Sessi
           />
         )}
       </ChatMessage>
+      )}
 
       {reviewable && (
         <ChatMessage role="agent" time={time(task.approval?.at ?? task.updatedAt)}>
